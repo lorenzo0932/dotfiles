@@ -28,6 +28,7 @@ import numpy as np
 FRAME_W = 320
 FRAME_H = 180
 FRAME_BYTES = FRAME_W * FRAME_H * 3
+DEFAULT_FPS = 10
 
 MONITOR_FILE = "/tmp/ambilight_monitor"
 
@@ -221,7 +222,7 @@ class KMSReader:
     """Subprocess ffmpeg-kmsgrab persistente -> ultimo frame numpy RGB."""
 
     def __init__(self, crtc_id, device=None, render=None, ffmpeg=None,
-                 fps=5, log=None):
+                 fps=DEFAULT_FPS, log=None):
         self.crtc_id = int(crtc_id)
         self.device = device or KMS_DEVICE
         self.render = render or RENDER_NODE
@@ -231,6 +232,7 @@ class KMSReader:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._frame = None
+        self._frame_time = 0.0
         self._seq = 0
         self._proc = None
         self._thread = None
@@ -281,9 +283,13 @@ class KMSReader:
                     break
                 buf += chunk
                 if len(buf) == FRAME_BYTES:
+                    # niente .copy(): bytes(buf) e' immutabile e l'array lo
+                    # tiene vivo come base (prima c'erano 2 copie per frame)
                     arr = np.frombuffer(bytes(buf), dtype=np.uint8)
+                    frame = arr.reshape(FRAME_H, FRAME_W, 3)
                     with self._lock:
-                        self._frame = arr.reshape(FRAME_H, FRAME_W, 3).copy()
+                        self._frame = frame
+                        self._frame_time = time.monotonic()
                         self._seq += 1
                     buf = bytearray()
             try:
@@ -292,6 +298,7 @@ class KMSReader:
             except (OSError, subprocess.TimeoutExpired):
                 try:
                     self._proc.kill()
+                    self._proc.wait(timeout=1)
                 except OSError:
                     pass
             self._proc = None
@@ -300,8 +307,14 @@ class KMSReader:
                 self._stop.wait(2.0)
 
     def get_frame(self):
+        """Ultimo frame (riferimento, non copia: i frame non sono mai mutati)."""
         with self._lock:
-            return None if self._frame is None else self._frame.copy()
+            return self._frame
+
+    @property
+    def frame_time(self):
+        with self._lock:
+            return self._frame_time
 
     @property
     def seq(self):
@@ -316,3 +329,6 @@ class KMSReader:
                 proc.terminate()
             except OSError:
                 pass
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5)

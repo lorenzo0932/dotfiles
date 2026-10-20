@@ -36,6 +36,7 @@ della condizione sun dell'automazione HA).
 import colorsys
 import math
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -70,6 +71,8 @@ KBD_APPLY_TIMEOUT = 5.0    # il colore lo applica un subprocess: se il
                            # device e' incastrato (transfer libusb che
                            # blocca per sempre) il figlio viene ucciso e il
                            # daemon non si blocca
+HELPER_IDLE_SEC = 120.0    # helper persistente chiuso dopo 2 min senza
+                           # scritture: durante scene statiche non occupa 28 MB
 
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "kbd_apply_one.py")
@@ -103,7 +106,8 @@ VERBOSE = "--verbose" in sys.argv[1:]
 
 state = {"last": None, "has": False, "last_err_log": 0.0, "err_active": False,
          "in_session": False, "last_mqtt": 0.0, "fails": 0,
-         "cool_until": 0.0, "pending": None}
+         "cool_until": 0.0, "pending": None, "helper": None,
+         "helper_lock": threading.RLock(), "last_apply": 0.0}
 stop = threading.Event()
 
 
@@ -137,6 +141,81 @@ def device_present():
     return False
 
 
+def helper_start():
+    return subprocess.Popen([sys.executable, HELPER, "--stdin"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+
+
+def _helper_pipes(proc):
+    for stream in (proc.stdin, proc.stdout):
+        if stream is None:
+            continue
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
+
+
+def helper_close():
+    with state["helper_lock"]:
+        proc, state["helper"] = state["helper"], None
+        if proc is None:
+            return
+        _helper_pipes(proc)
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1)
+
+
+def helper_kill():
+    """Chiusura immediata (device incastrato): niente attesa di 2s."""
+    with state["helper_lock"]:
+        proc, state["helper"] = state["helper"], None
+        if proc is None:
+            return
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        _helper_pipes(proc)
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def helper_apply(rgb, bri_pct):
+    """Applica via helper persistente. None = ok, altrimenti il messaggio.
+
+    select() con timeout sul readline: se il device si incastra il figlio
+    viene ucciso, come faceva subprocess.run(timeout=KBD_APPLY_TIMEOUT).
+    """
+    with state["helper_lock"]:
+        proc = state["helper"]
+        if proc is None or proc.poll() is not None:
+            helper_close()
+            proc = state["helper"] = helper_start()
+        try:
+            proc.stdin.write(f"{rgb[0]} {rgb[1]} {rgb[2]} {int(bri_pct)}\n")
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError) as e:
+            helper_kill()
+            return f"helper non scrivibile: {e}"
+        ready, _, _ = select.select([proc.stdout], [], [], KBD_APPLY_TIMEOUT)
+        if not ready:
+            helper_kill()
+            return "timeout: il device non risponde"
+        line = proc.stdout.readline().strip()
+        if line == "OK":
+            return None
+        if line.startswith("ERR "):
+            return line[4:]
+        return line or "helper terminato"
+
+
 def kbd_apply(rgb, bri_pct, reason, silent=False):
     now = time.time()
     desired = ((int(rgb[0]), int(rgb[1]), int(rgb[2])), int(bri_pct))
@@ -151,21 +230,16 @@ def kbd_apply(rgb, bri_pct, reason, silent=False):
         state["cool_until"] = now + FAIL_FAST_COOLDOWN
         return
     try:
-        proc = subprocess.run(
-            [sys.executable, HELPER,
-             str(desired[0][0]), str(desired[0][1]), str(desired[0][2]),
-             str(desired[1])],
-            timeout=KBD_APPLY_TIMEOUT,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        err = proc.stderr.strip() if proc.returncode != 0 else None
-    except subprocess.TimeoutExpired:
-        err = "timeout: il device non risponde"
+        err = helper_apply(desired[0], desired[1])
+    except OSError as e:
+        err = f"helper non avviabile: {e}"
     if err is None:
         state["last"] = desired
         state["has"] = True
         state["fails"] = 0
         state["cool_until"] = 0.0
         state["pending"] = None
+        state["last_apply"] = time.time()
         if state["err_active"]:
             state["err_active"] = False
             log("tastiera ripristinata")
@@ -261,9 +335,13 @@ def watchdog():
     In regime stazionario pending e' None: questo thread non fa NULLA.
     """
     while not stop.wait(2.0):
+        now = time.time()
         p = state["pending"]
-        if p is not None and time.time() >= state["cool_until"]:
+        if p is not None and now >= state["cool_until"]:
             kbd_apply(p[0], p[1], "retry", silent=True)
+        elif p is None and state["helper"] is not None \
+                and now - state["last_apply"] >= HELPER_IDLE_SEC:
+            helper_close()
 
 
 def idle_restore():
@@ -275,9 +353,11 @@ def idle_restore():
             continue
         target = default_target()
         if state["has"] and tuple(state["last"]) == target:
+            helper_close()  # fuori sessione non serve tenere 28 MB residenti
             continue  # già allineata: nessuna scrittura
         rgb, bri = target
         kbd_apply(rgb, bri, "restore periodico")
+        helper_close()
 
 
 def sub_loop():
@@ -318,6 +398,8 @@ def sub_loop():
             elif topic_r == TOPIC_END:
                 state["in_session"] = False
                 apply_default("ambilight spento")
+                # fuori sessione l'helper persistente non serve: -28 MB idle
+                helper_close()
         proc.wait()
         if not stop.is_set():
             log("connessione MQTT persa, riconnessione")
@@ -327,6 +409,7 @@ def sub_loop():
 def shutdown(*_):
     log("terminazione")
     stop.set()
+    helper_close()
 
 
 def main():
@@ -351,6 +434,7 @@ def main():
     if stop.wait(STARTUP_DELAY):
         return
     apply_default("avvio")
+    helper_close()  # fuori sessione: l'helper riparte al primo evento MQTT
     threading.Thread(target=watchdog, daemon=True).start()
     threading.Thread(target=idle_restore, daemon=True).start()
     threading.Thread(target=sub_loop, daemon=True).start()

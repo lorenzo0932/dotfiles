@@ -8,11 +8,13 @@
   (stile Sunshine, richiede cap_sys_admin sul binario): NESSUN dialogo
   "Condividi schermo", nemmeno con 2 monitor. Vedi kms_capture.py.
 
-Un thread campiona l'ultimo frame; un timer GLib ogni INTERVAL calcola il
-colore dominante (numpy vettorizzato) e pubblica "h,s,b" via MQTT.
+Un thread del backend aggiorna l'ultimo frame; il main loop GLib analizza al
+massimo ogni INTERVAL, in modo event-driven (nuovo seq KMS oppure pull
+dell'ultimo sample appsink), calcola il colore dominante (numpy vettorizzato)
+e pubblica "h,s,b" su una connessione MQTT persistente.
 Alla terminazione pubblica fedora/light/end e chiude la sessione.
-Uso: screenshot_portal.py daemon [--immersive]
-     [--backend=portal|kms] [--connector NOME] [--crtc ID] [--no-follow]
+Uso: screenshot_portal.py daemon [--immersive] [--verbose]
+     [--backend portal|kms] [--connector NOME] [--crtc ID] [--no-follow]
 (con --immersive pubblica lo stesso colore, attenuato, anche sulla luce
 camera: fedora/light/cam/color — il soffitto fa da luce ambiente)
 """
@@ -20,6 +22,7 @@ import collections
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,11 +33,27 @@ import numpy as np
 
 import gi
 gi.require_version("Gio", "2.0")
-gi.require_version("Gst", "1.0")
-gi.require_version("GstApp", "1.0")
-from gi.repository import Gio, GLib, Gst, GstApp
+from gi.repository import Gio, GLib
+
+_gst = None
+
+
+def gst():
+    """Importa GStreamer solo sul backend portal (in KMS sono ~8 MB inutili)."""
+    global _gst
+    if _gst is None:
+        gi.require_version("Gst", "1.0")
+        gi.require_version("GstApp", "1.0")
+        from gi.repository import Gst, GstApp
+        Gst.init(None)
+        _gst = (Gst, GstApp)
+    return _gst
 
 INTERVAL = 0.2        # secondi tra un'analisi colore e l'altra
+FRAME_POLL = 0.05     # poll del main loop; l'analisi resta limitata a INTERVAL
+CAPTURE_FPS = 10      # frame/s del backend KMS (era 5: -100 ms di latenza)
+FOLLOW_CHECK = 2.0    # kms follow: controllo economico (stat) del monitor-file
+FOLLOW_FULL_CHECK = 20.0  # ... e ri-enumerazione DRM completa ogni 20s
 # Transizioni "cinematiche" a pochi step: il daemon pubblica il target solo
 # quando la scena si e' allontanata abbastanza dall'ultimo colore inviato e
 # solo ogni COOLDOWN secondi; sono i device a fare le transizioni fluide
@@ -98,39 +117,78 @@ CAM_BRI_SCALE = 0.25  # luminosita' del soffitto = bri della scena * 0.25
 # attorno al bin con piu' energia (sigma ~40°), quindi aree piccole ma sature
 # (es. mani in movimento) non fanno cambiare colore alle luci.
 MQTT_HOST = "192.168.1.39"
+MQTT_PUB_BIN = os.environ.get("MOSQUITTO_PUB") or shutil.which("mosquitto_pub") \
+    or "mosquitto_pub"
 STATE_DIR = os.path.expanduser("~/.local/state/ambilight")
 STATE_FILE = os.path.join(STATE_DIR, "screencast.json")
 LOG = os.path.join(STATE_DIR, "ambilight.log")
+LOG_MAX_BYTES = 8 * 1024 * 1024
 
-Gst.init(None)
-bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+NBINS = 18
+BIN_THETA = (np.arange(NBINS) + 0.5) / NBINS * 2.0 * np.pi
+BIN_DIST_IDX = np.arange(NBINS)
+
+bus = None
 loop = GLib.MainLoop()
+
+
+def session_bus():
+    global bus
+    if bus is None:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    return bus
+
 
 s = {"session": None, "node": None, "fd": None, "restore_token": None,
      "cur_hsv": None, "last_pub": None, "last_pub_time": 0.0,
      "hhist": collections.deque(maxlen=4),
      "dir_hold": 0,
-     "pipeline": None, "last_frame": None, "frame_seq": 0, "running": True,
-     "edge_mask": None, "edge_mask_shape": (0, 0),
-     "last_bri_time": 0.0}
-lock = threading.Lock()
+     "pipeline": None, "sink": None,
+     "running": True, "edge_mask": None, "edge_mask_shape": (0, 0),
+     "last_bri_time": 0.0, "last_analyze": 0.0, "analyzed_seq": -1,
+     "shutting_down": False}
+
+
+_dirs_ready = False
 
 
 def log(msg, verbose=False):
+    global _dirs_ready
     if verbose and not s.get("verbose"):
         return
     line = time.strftime("%H:%M:%S") + " " + str(msg)
     print(line, flush=True)
     try:
-        os.makedirs(STATE_DIR, exist_ok=True)
+        if not _dirs_ready:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            _dirs_ready = True
         with open(LOG, "a") as f:
             f.write(line + "\n")
     except OSError:
         pass
 
 
+def rotate_log():
+    """Ruota il log all'avvio (prima cresceva senza limite: 48 MB)."""
+    try:
+        if os.path.getsize(LOG) > LOG_MAX_BYTES:
+            os.replace(LOG, LOG + ".1")
+    except OSError:
+        pass
+
+
+MQTT_ENV = os.path.expanduser("~/.config/mqtt.env")
+_mqtt_creds = None
+_mqtt_warned = False
+
+
 def conf_load():
-    env = os.path.expanduser("~/.config/mqtt.env")
+    """Credenziali lette una volta sola (prima il file era riaperto a ogni
+    publish)."""
+    global _mqtt_creds
+    if _mqtt_creds is not None:
+        return _mqtt_creds
+    env = MQTT_ENV
     if os.path.isfile(env):
         with open(env) as f:
             for row in f:
@@ -138,16 +196,100 @@ def conf_load():
                 if "=" in row and not row.startswith("#"):
                     k, _, v = row.partition("=")
                     os.environ.setdefault(k.strip(), v.strip().strip('"'))
-    return os.environ.get("MQTT_USER", "lorenzo"), os.environ.get("MQTT_PASS", "")
+    _mqtt_creds = (os.environ.get("MQTT_USER", "lorenzo"),
+                   os.environ.get("MQTT_PASS", ""))
+    return _mqtt_creds
+
+
+class Publisher:
+    """Un ``mosquitto_pub -l`` persistente per topic.
+
+    Una sola connessione TCP: niente spawn di un processo per publish (5.5 ms
+    misurati) e niente blocco del main loop GLib se il broker non risponde.
+    ``-l`` pubblica una riga di stdin per messaggio; se il processo muore
+    viene riavviato al publish successivo.
+    """
+
+    def __init__(self, topic, host, user, pw):
+        self.topic = topic
+        self.host = host
+        self.user = user
+        self.pw = pw
+        self._proc = None
+        self._lock = threading.Lock()
+
+    def _spawn(self):
+        return subprocess.Popen(
+            [MQTT_PUB_BIN, "-h", self.host, "-u", self.user, "-P", self.pw,
+             "-t", self.topic, "-q", "0", "-l"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+
+    def publish(self, msg):
+        with self._lock:
+            for _ in range(2):
+                if self._proc is None or self._proc.poll() is not None:
+                    self.close()  # chiude anche le pipe del processo morto
+                    try:
+                        self._proc = self._spawn()
+                    except OSError as e:
+                        log(f"mosquitto_pub non avviabile: {e}")
+                        return False
+                try:
+                    self._proc.stdin.write(str(msg) + "\n")
+                    self._proc.stdin.flush()
+                    return True
+                except (BrokenPipeError, OSError):
+                    self.close()
+            return False
+
+    def close(self):
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is None:
+                continue
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1)
+
+
+_pubs = {}
 
 
 def mqtt_pub(topic, msg):
+    global _mqtt_warned
     user, pw = conf_load()
     if not pw:
-        log("MQTT_PASS mancante, salto publish")
+        if not _mqtt_warned:
+            _mqtt_warned = True
+            log("MQTT_PASS mancante, salto publish")
         return
-    subprocess.run(["mosquitto_pub", "-h", MQTT_HOST, "-u", user, "-P", pw,
-                    "-t", topic, "-m", msg], capture_output=True, timeout=5)
+    pub = _pubs.get(topic)
+    if pub is None:
+        pub = _pubs[topic] = Publisher(topic, MQTT_HOST, user, pw)
+    if not pub.publish(msg):
+        log(f"publish fallito su {topic}")
+
+
+def mqtt_close_topic(topic):
+    """Chiude il publisher di un topic usato una sola volta (start/end)."""
+    pub = _pubs.pop(topic, None)
+    if pub is not None:
+        pub.close()
+
+
+def mqtt_close():
+    for pub in _pubs.values():
+        pub.close()
+    _pubs.clear()
 
 
 def vdict(d):
@@ -155,24 +297,24 @@ def vdict(d):
 
 
 def call(path, iface, method, payload, cb):
-    bus.call("org.freedesktop.portal.Desktop", path, iface, method,
+    session_bus().call("org.freedesktop.portal.Desktop", path, iface, method,
              payload, None, Gio.DBusCallFlags.NONE, 15000, None, cb)
 
 
 def req_path(token):
-    sender = bus.get_unique_name().replace(".", "_")
+    sender = session_bus().get_unique_name().replace(".", "_")
     return f"/org/freedesktop/portal/desktop/request/{sender[1:]}/{token}"
 
 
 def pre_subscribe(token, cb):
     path = req_path(token)
-    bus.signal_subscribe(None, "org.freedesktop.portal.Request", "Response",
+    session_bus().signal_subscribe(None, "org.freedesktop.portal.Request", "Response",
                          path, None, Gio.DBusSignalFlags.NONE, cb)
     return path
 
 
 def session_path(token):
-    sender = bus.get_unique_name().replace(".", "_")
+    sender = session_bus().get_unique_name().replace(".", "_")
     return f"/org/freedesktop/portal/desktop/session/{sender[1:]}/{token}"
 
 
@@ -299,7 +441,7 @@ def open_pipewire():
         loop_ready()
 
     payload = GLib.Variant.new_tuple(GLib.Variant("o", s["session"]), vdict({}))
-    bus.call_with_unix_fd_list(
+    session_bus().call_with_unix_fd_list(
         "org.freedesktop.portal.Desktop",
         "/org/freedesktop/portal/desktop",
         "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
@@ -310,11 +452,13 @@ def open_pipewire():
 # ---------- fase pipeline persistente ----------
 
 def loop_ready():
+    Gst, _ = gst()
     log("loop avviato")
     mqtt_pub("fedora/light/start", "1")
+    mqtt_close_topic("fedora/light/start")
     desc = (f"pipewiresrc fd={s['fd']} path={s['node']} "
             f"! videoconvert ! videoscale ! video/x-raw,width=240,format=RGB "
-            f"! appsink name=sink emit-signals=True max-buffers=1 drop=True")
+            f"! appsink name=sink max-buffers=1 drop=True")
     pipeline = Gst.parse_launch(desc)
     s["pipeline"] = pipeline
     bus_msg = pipeline.get_bus()
@@ -328,52 +472,70 @@ def loop_ready():
             log("gstreamer EOS")
 
     bus_msg.connect("message", on_bus_msg)
-    sink = pipeline.get_by_name("sink")
-    sink.connect("new-sample", on_new_sample)
+    s["sink"] = pipeline.get_by_name("sink")
     pipeline.set_state(Gst.State.PLAYING)
-    GLib.timeout_add(int(INTERVAL * 1000), analyze)
+    GLib.timeout_add(int(FRAME_POLL * 1000), analyze)
     analyze()
 
 
-def on_new_sample(sink):
-    sample = sink.pull_sample()
-    if sample is None:
-        return Gst.FlowReturn.OK
+def sample_to_frame(sample):
+    """Estrae un frame numpy RGB dall'ultimo sample appsink (pull, non push)."""
+    Gst, _ = gst()
     buf = sample.get_buffer()
     caps = sample.get_caps()
-    if caps is None:
-        return Gst.FlowReturn.OK
+    if buf is None or caps is None:
+        return None
     info = caps.get_structure(0)
     ok_w, w = info.get_int("width")
     ok_h, h = info.get_int("height")
     if not (ok_w and ok_h):
-        return Gst.FlowReturn.OK
+        return None
     success, mapinfo = buf.map(Gst.MapFlags.READ)
     if not success:
-        return Gst.FlowReturn.OK
+        return None
     try:
         n = w * h * 3
         arr = np.frombuffer(mapinfo.data, dtype=np.uint8)
-        if arr.size >= n:
-            frame = arr[:n].reshape(h, w, 3).copy()
-            with lock:
-                s["frame_seq"] += 1
-                s["last_frame"] = frame
+        if arr.size < n:
+            return None
+        return arr[:n].reshape(h, w, 3).copy()
     finally:
         buf.unmap(mapinfo)
-    return Gst.FlowReturn.OK
 
 
 def analyze():
-    with lock:
-        frame = s["last_frame"]
-    if frame is None:
-        log("nessun frame ancora", verbose=True)
+    """Analizza al massimo ogni INTERVAL, sull'ultimo frame disponibile.
+
+    KMS: event-driven sul seq del reader (niente thread pump e timer sfalsati).
+    Portal: pull dell'ultimo sample (niente callback Python a 60-120 Hz).
+    """
+    now = time.monotonic()
+    if now - s["last_analyze"] < INTERVAL:
         return True
+    reader = s.get("kms_reader")
+    if reader is not None:
+        seq = reader.seq
+        if seq == s["analyzed_seq"]:
+            return True
+        frame = reader.get_frame()
+        frame_ts = reader.frame_time
+        s["analyzed_seq"] = seq
+    else:
+        sink = s.get("sink")
+        sample = sink.try_pull_sample(0) if sink is not None else None
+        if sample is None:
+            log("nessun frame ancora", verbose=True)
+            return True
+        frame = sample_to_frame(sample)
+        frame_ts = now
+    if frame is None:
+        return True
+    s["last_analyze"] = now
     t0 = time.perf_counter()
     publish_color(frame)
     dt = (time.perf_counter() - t0) * 1000
-    log(f"analisi: {dt:.0f}ms", verbose=True)
+    log(f"analisi: {dt:.0f}ms frame_age: {(now - frame_ts) * 1000:.0f}ms",
+        verbose=True)
     return True
 
 
@@ -390,7 +552,8 @@ I bin lontani dal vincente contribuiscono quasi zero: le aree piccole ma
     Il gate "scena senza colore" usa l'energia NON mascherata (stessa soglia
     del comportamento originale); la maschera EDGE_WEIGHT pesa solo la scelta
     del bin vincente, spostando il colore verso i bordi dello schermo."""
-    f = rgb.astype(np.float64) / 255.0
+    f = rgb.astype(np.float32)
+    f *= np.float32(1.0 / 255.0)
     r, g, b = f[..., 0], f[..., 1], f[..., 2]
     mx = np.maximum(np.maximum(r, g), b)
     mn = np.minimum(np.minimum(r, g), b)
@@ -399,21 +562,19 @@ I bin lontani dal vincente contribuiscono quasi zero: le aree piccole ma
     sat = np.zeros_like(r)
     m = d > 0
     if m.any():
-        denom = np.where(mx[m] == 0, 1.0, mx[m])
-        sat[m] = d[m] / denom
-        hr = np.zeros_like(r)
-        hr[m] = ((g[m] - b[m]) / d[m]) % 6
-        hg = np.zeros_like(r)
-        hg[m] = ((b[m] - r[m]) / d[m] + 2)
-        hb = np.zeros_like(r)
-        hb[m] = ((r[m] - g[m]) / d[m] + 4)
+        dm = d[m]
+        mxm = mx[m]
+        rm, gm, bm = r[m], g[m], b[m]
+        sat[m] = dm / np.where(mxm == 0, np.float32(1.0), mxm)
+        hr = ((gm - bm) / dm) % 6
+        hg = ((bm - rm) / dm + 2)
+        hb = ((rm - gm) / dm + 4)
         # dove mx==r -> hr; mx==g -> hg; altrimenti hb
-        hue[m] = np.where(mx[m] == r[m], hr[m],
-                          np.where(mx[m] == g[m], hg[m], hb[m])) / 6.0
+        hue[m] = np.where(mxm == rm, hr, np.where(mxm == gm, hg, hb)) / 6.0
     val = mx
     energy = sat * val
-    scene_v = float(val.mean())
-    if energy.sum() < 0.012 * r.size:
+    scene_v = float(val.mean(dtype=np.float64))
+    if energy.sum(dtype=np.float64) < 0.012 * r.size:
         # scena quasi senza colore: nessun publish, si mantiene l'ultimo
         # colore gia' applicato alle luci
         return None
@@ -424,13 +585,16 @@ I bin lontani dal vincente contribuiscono quasi zero: le aree piccole ma
             dy = np.abs(yy - h_frame / 2.0) / (h_frame / 2.0)
             dx = np.abs(xx - w_frame / 2.0) / (w_frame / 2.0)
             dist = np.maximum(dx, dy)
-            s["edge_mask"] = EDGE_FLOOR + (1.0 - EDGE_FLOOR) * (dist ** EDGE_POWER)
+            s["edge_mask"] = (EDGE_FLOOR + (1.0 - EDGE_FLOOR) *
+                              (dist ** EDGE_POWER)).astype(np.float32)
             s["edge_mask_shape"] = (h_frame, w_frame)
         energy = energy * s["edge_mask"]
-    nbins = 18
-    bi = (hue * nbins).astype(np.int64).ravel() % nbins
-    bsum = np.bincount(bi, weights=energy.ravel(), minlength=nbins)
+    # Un solo calcolo degli indici di bin (prima era fatto due volte in int64)
+    bi = (hue * NBINS).astype(np.int16) % NBINS
+    bsum = np.bincount(bi.ravel(), weights=energy.ravel(),
+                       minlength=NBINS).astype(np.float64)
     best = int(np.argmax(bsum))
+    dist = np.abs((BIN_DIST_IDX - best + NBINS // 2) % NBINS - NBINS // 2)
     # Soglia di dominanza: se il cluster hue lontano (>4 bin, ~80°) con piu'
     # energia rivaleggia col vincente, la scena e' bimodale ambigua (due poli
     # di energia paragonabile, es. soggetto caldo su sfondo freddo). In questo
@@ -439,32 +603,22 @@ I bin lontani dal vincente contribuiscono quasi zero: le aree piccole ma
     # colore e' soppresso), ma la bri continua a seguire la scena (sentinella
     # (None, scene_v)). Il gate usa l'energia mascherata.
     if DOMINANCE > 1.0:
-        ang = np.abs((np.arange(nbins) - best + nbins // 2) % nbins - nbins // 2)
-        rival = bsum[ang >= 4]
+        rival = bsum[dist >= 4]
         if rival.size and rival.max() > bsum[best] / DOMINANCE:
             return None, scene_v
     # peso gaussiano circolare attorno al bin vincente
-    dist = np.abs((np.arange(nbins) - best + nbins // 2) % nbins - nbins // 2)
     w = np.exp(-(dist ** 2) / (2 * 2.0 ** 2))
-    theta = (np.arange(nbins) + 0.5) / nbins * 2.0 * np.pi
-    sin_s = float(np.sum(bsum * w * np.sin(theta)))
-    cos_s = float(np.sum(bsum * w * np.cos(theta)))
+    sin_s = float(np.sum(bsum * w * np.sin(BIN_THETA)))
+    cos_s = float(np.sum(bsum * w * np.cos(BIN_THETA)))
     th = (np.arctan2(sin_s, cos_s) % (2.0 * np.pi)) / (2.0 * np.pi)
     # sat/lum dalla media dei pixel del bin vincente
-    mbin = (hue * nbins).astype(np.int64).ravel() % nbins == best
-    mbin = mbin.reshape(r.shape)
+    mbin = bi == best
     r_m = float(r[mbin].mean())
     g_m = float(g[mbin].mean())
     b_m = float(b[mbin].mean())
-    _, ts, _ = colorsys_hsv(r_m, g_m, b_m)
+    mx_m = max(r_m, g_m, b_m)
+    ts = 0.0 if mx_m <= 0 else (mx_m - min(r_m, g_m, b_m)) / mx_m
     return th, ts, scene_v, f"h{int(th * 360)}"
-
-
-def colorsys_hsv(r, g, b):
-    import colorsys
-    return colorsys.rgb_to_hsv(max(0.0, min(1.0, r)),
-                               max(0.0, min(1.0, g)),
-                               max(0.0, min(1.0, b)))
 
 
 def send_pub(th, ts, b_pct, hue_label):
@@ -486,7 +640,7 @@ def publish_color(frame):
     if res is None:
         log("scena senza colore: nessun publish (ultimo colore mantenuto)", verbose=True)
         return
-    now = time.time()
+    now = time.monotonic()
     lp = s["last_pub"]
     if res[0] is None:
         # Scena bimodale ambigua: il colore e' bistabile, si tiene l'ultimo
@@ -584,38 +738,43 @@ def publish_color(frame):
 
 # ---------- backend KMS (senza prompt, stile Sunshine) ----------
 
-def _opt(prefix):
-    for a in sys.argv[2:]:
-        if a.startswith(prefix):
-            return a[len(prefix):]
-    return None
-
-
-def kms_pump(reader):
-    """Copia i frame KMS in s['last_frame'] per analyze() (stesso formato)."""
-    last_seq = -1
-    while s["running"]:
-        if s.get("kms_reader") is not reader:
-            return
-        seq = reader.seq
-        if seq != last_seq:
-            frame = reader.get_frame()
-            if frame is not None:
-                with lock:
-                    s["last_frame"] = frame
-                    s["frame_seq"] += 1
-                last_seq = seq
-        time.sleep(INTERVAL)
+def _opt(name, default=None):
+    """Accetta sia ``--opzione=valore`` sia ``--opzione valore``."""
+    args = sys.argv[2:]
+    for i, a in enumerate(args):
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+    return default
 
 
 def kms_follow():
-    """Con 2 monitor segue il target (riavvia il reader se cambia CRTC)."""
+    """Segue il monitor fullscreen riavviando il reader se cambia CRTC.
+
+    Il monitor-file scritto dall'estensione viene controllato con uno stat
+    (economico) ogni FOLLOW_CHECK; la ri-enumerazione DRM completa (2 spawn
+    di modetest, 11 ms) parte solo se il file cambia o ogni FOLLOW_FULL_CHECK.
+    Prima avveniva ogni 2 s = ~43.000 spawn/giorno anche con un solo monitor.
+    """
+    import kms_capture
+    last_sig = None
+    next_full = 0.0
     while s["running"]:
-        time.sleep(2.0)
+        time.sleep(FOLLOW_CHECK)
         if not s["running"] or s.get("kms_reader") is None:
             return
         try:
-            import kms_capture
+            st = os.stat(kms_capture.MONITOR_FILE)
+            sig = (st.st_mtime_ns, st.st_ino)
+        except OSError:
+            sig = None
+        now = time.monotonic()
+        if sig == last_sig and now < next_full:
+            continue
+        last_sig = sig
+        next_full = now + FOLLOW_FULL_CHECK
+        try:
             target = kms_capture.pick_target(
                 connector=s.get("kms_connector"),
                 crtc=s.get("kms_crtc"), log=log)
@@ -628,12 +787,12 @@ def kms_follow():
                 f"({target['name']})")
             try:
                 s["kms_reader"].stop()
-                reader = kms_capture.KMSReader(target["crtc_id"], log=log)
+                reader = kms_capture.KMSReader(
+                    target["crtc_id"], fps=CAPTURE_FPS, log=log)
                 reader.start()
                 s["kms_reader"] = reader
                 s["kms_crtc_id"] = target["crtc_id"]
-                threading.Thread(target=kms_pump, args=(reader,),
-                                 daemon=True).start()
+                s["analyzed_seq"] = -1
             except Exception as e:
                 log(f"kms follow: riavvio fallito: {e}")
 
@@ -653,27 +812,31 @@ def loop_ready_kms():
         log(f"kms: {e}")
         loop.quit()
         return
-    if len(kms_capture.active_outputs()) > 1 and not s.get("kms_connector") \
-            and not s.get("kms_crtc"):
-        log(f"kms: {len(kms_capture.active_outputs())} output attivi, uso "
+    n_out = len(kms_capture.active_outputs())
+    if n_out > 1 and not s.get("kms_connector") and not s.get("kms_crtc"):
+        log(f"kms: {n_out} output attivi, uso "
             f"{target['name']} (CRTC {target['crtc_id']}); per fissarlo: "
             f"--connector {target['name']}")
     log(f"kms loop avviato su {target['name']} (CRTC {target['crtc_id']})")
     mqtt_pub("fedora/light/start", "1")
-    reader = kms_capture.KMSReader(target["crtc_id"], log=log)
+    mqtt_close_topic("fedora/light/start")
+    reader = kms_capture.KMSReader(
+        target["crtc_id"], fps=CAPTURE_FPS, log=log)
     reader.start()
     s["kms_reader"] = reader
     s["kms_crtc_id"] = target["crtc_id"]
-    threading.Thread(target=kms_pump, args=(reader,), daemon=True).start()
     if "--no-follow" not in sys.argv[2:]:
         threading.Thread(target=kms_follow, daemon=True).start()
-    GLib.timeout_add(int(INTERVAL * 1000), analyze)
+    GLib.timeout_add(int(FRAME_POLL * 1000), analyze)
     analyze()
 
 
 # ---------- fine ----------
 
 def shutdown(*_):
+    if s.get("shutting_down"):
+        return
+    s["shutting_down"] = True
     log("terminazione: fine sessione ambilight")
     s["running"] = False
     mqtt_pub("fedora/light/end", "1")
@@ -685,31 +848,37 @@ def shutdown(*_):
             pass
         s["kms_reader"] = None
     if s["pipeline"] is not None:
+        Gst, _ = gst()
         s["pipeline"].set_state(Gst.State.NULL)
     if s["session"]:
         try:
-            bus.call("org.freedesktop.portal.Desktop", s["session"],
+            session_bus().call("org.freedesktop.portal.Desktop", s["session"],
                      "org.freedesktop.portal.Session", "Close",
                      GLib.Variant.new_tuple(), None,
                      Gio.DBusCallFlags.NONE, 3000, None, None)
         except GLib.Error:
             pass
+    mqtt_close()
     loop.quit()
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] != "daemon":
         print("uso: screenshot_portal.py daemon [--immersive] [--verbose] "
-              "[--backend=portal|kms] [--connector NOME] [--crtc ID] "
+              "[--backend portal|kms] [--connector NOME] [--crtc ID] "
               "[--no-follow]", file=sys.stderr)
         sys.exit(1)
     s["immersive"] = "--immersive" in sys.argv[2:]
     s["verbose"] = "--verbose" in sys.argv[2:]
-    backend = _opt("--backend=") or "portal"
-    s["kms_connector"] = _opt("--connector=")
-    s["kms_crtc"] = _opt("--crtc=")
+    backend = _opt("--backend", "portal")
+    if backend not in ("portal", "kms"):
+        print(f"backend sconosciuto: {backend} (portal|kms)", file=sys.stderr)
+        sys.exit(1)
+    s["kms_connector"] = _opt("--connector")
+    s["kms_crtc"] = _opt("--crtc")
     s["kms_reader"] = None
     s["kms_crtc_id"] = None
+    os.makedirs(STATE_DIR, exist_ok=True)
     PID_FILE = "/tmp/ambilight_daemon.pid"
     if os.path.isfile(PID_FILE):
         try:
@@ -724,6 +893,7 @@ if __name__ == "__main__":
             f.write(str(os.getpid()))
     except OSError:
         pass
+    rotate_log()
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     if backend == "kms":
