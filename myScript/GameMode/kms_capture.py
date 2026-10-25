@@ -32,13 +32,34 @@ DEFAULT_FPS = 10
 
 MONITOR_FILE = "/tmp/ambilight_monitor"
 
-KMS_DEVICE = os.environ.get("KMS_DEVICE", "/dev/dri/card1")
 KMS_DRIVER = os.environ.get("KMS_DRIVER", "amdgpu")
 RENDER_NODE = os.environ.get("KMS_RENDER", "/dev/dri/renderD128")
 FFMPEG_CANDIDATES = [
     os.path.expanduser("~/.local/bin/ffmpeg-kms"),
     "/usr/bin/ffmpeg",
 ]
+
+
+def _detect_kms_device(driver=None):
+    """Card DRM del driver (default KMS_DRIVER), senza fidarsi di cardN.
+
+    Dopo un reboot/aggiornamento il kernel puo' enumerare la GPU come card0
+    invece di card1: un default hardcoded fa fallire kmsgrab.
+    """
+    driver = driver or KMS_DRIVER
+    for card in sorted(glob.glob("/dev/dri/card*")):
+        name = os.path.basename(card)
+        try:
+            link = os.readlink(f"/sys/class/drm/{name}/device/driver")
+        except OSError:
+            continue
+        if os.path.basename(link) == driver:
+            return card
+    return None
+
+
+KMS_DEVICE = (os.environ.get("KMS_DEVICE") or _detect_kms_device()
+              or "/dev/dri/card0")
 
 
 def _ffmpeg_bin(explicit=None):
@@ -51,7 +72,9 @@ def _ffmpeg_bin(explicit=None):
 
 
 def check_capable(ffmpeg=None):
-    """Ritorna (ok, messaggio): il binario deve avere cap_sys_admin."""
+    """Ritorna (ok, messaggio): device presente e binario con cap_sys_admin."""
+    if not os.path.exists(KMS_DEVICE):
+        return False, f"device KMS non trovato: {KMS_DEVICE}"
     binpath = _ffmpeg_bin(ffmpeg)
     if not binpath:
         return False, "ffmpeg-kms non trovato (~/bin/ffmpeg-kms o /usr/bin/ffmpeg)"
@@ -257,6 +280,8 @@ class KMSReader:
         self._thread.start()
 
     def _spawn(self):
+        if not os.path.exists(self.device):
+            raise OSError(f"device KMS non trovato: {self.device}")
         return subprocess.Popen(self._cmd(), stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, bufsize=0)
 
@@ -271,7 +296,7 @@ class KMSReader:
                 backoff = min(backoff * 2, 5.0)
                 continue
             self.log(f"kms: cattura CRTC {self.crtc_id} "
-                     f"({FRAME_W}x{FRAME_H}@{self.fps}fps)")
+                     f"({FRAME_W}x{FRAME_H}@{self.fps}fps) su {self.device}")
             backoff = 1.0
             buf = bytearray()
             while not self._stop.is_set():

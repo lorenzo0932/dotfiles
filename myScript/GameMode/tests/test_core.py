@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from support import import_portal
 
@@ -107,6 +108,26 @@ while IFS= read -r line; do echo "$topic $line" >> {self.rec}; done
         rows = self.rows()
         self.assertIn("fedora/light/start 1", rows)
         self.assertEqual(sum(r.startswith("PID") for r in rows), 1)
+
+
+class KmsDeviceTest(unittest.TestCase):
+    def test_detect_by_driver(self):
+        import kms_capture as kc
+        cards = ["/dev/dri/card0", "/dev/dri/card1"]
+        with mock.patch.object(kc.glob, "glob", return_value=cards):
+            with mock.patch.object(kc.os, "readlink",
+                                   side_effect=["../../.../i915",
+                                                "../../.../amdgpu"]):
+                self.assertEqual(kc._detect_kms_device("amdgpu"),
+                                 "/dev/dri/card1")
+
+    def test_detect_no_match(self):
+        import kms_capture as kc
+        with mock.patch.object(kc.glob, "glob",
+                               return_value=["/dev/dri/card0"]):
+            with mock.patch.object(kc.os, "readlink",
+                                   return_value="../../.../i915"):
+                self.assertIsNone(kc._detect_kms_device("amdgpu"))
 
 
 if __name__ == "__main__":
