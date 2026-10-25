@@ -44,12 +44,13 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+import mqtt_ambilight as mqttcfg
+
 try:
     import hid
 except ImportError:  # il venv dtv2 ce l'ha; senza modulo non blocchiamo nulla
     hid = None
 
-MQTT_HOST = "192.168.1.39"
 TOPIC_COLOR = "fedora/light/led/color"
 TOPIC_START = "fedora/light/start"
 TOPIC_END = "fedora/light/end"
@@ -98,8 +99,6 @@ LAT = 43.7225701
 LON = 10.4128592
 SUNSET_OFFSET_MIN = 30
 
-CONF = os.path.expanduser("~/.config/mqtt.env")
-
 # --verbose: logga anche le applicazioni di colore ("tastiera: ..."); di
 # default il journal resta pulito (le transizioni le logga il daemon).
 VERBOSE = "--verbose" in sys.argv[1:]
@@ -118,14 +117,8 @@ def log(msg, verbose=False):
 
 
 def conf_load():
-    if os.path.isfile(CONF):
-        with open(CONF) as f:
-            for row in f:
-                row = row.strip()
-                if "=" in row and not row.startswith("#"):
-                    k, _, v = row.partition("=")
-                    os.environ.setdefault(k.strip(), v.strip().strip('"'))
-    return os.environ.get("MQTT_USER", "lorenzo"), os.environ.get("MQTT_PASS", "")
+    """Credenziali kbd (least-privilege) dal file LoadCredential."""
+    return mqttcfg.load_credentials("kbd")
 
 
 def device_present():
@@ -360,47 +353,97 @@ def idle_restore():
         helper_close()
 
 
+_last_connect_fail = 0.0
+_last_disconnect = 0.0
+_mqtt_client = None
+
+
+def _on_connect(client, userdata, flags, reason_code, properties=None):
+    if reason_code != 0:
+        log(f"MQTT connessione rifiutata: {reason_code}")
+        return
+    result, _ = client.subscribe([(TOPIC_COLOR, 0), (TOPIC_START, 0),
+                                  (TOPIC_END, 0)])
+    if result != 0:
+        log(f"MQTT subscribe fallita: {result}")
+    else:
+        log("MQTT connesso (TLS 8883, ambilight-kbd)", verbose=True)
+
+
+def _on_connect_fail(client, userdata):
+    global _last_connect_fail
+    now = time.monotonic()
+    if now - _last_connect_fail > 30:
+        _last_connect_fail = now
+        log("MQTT connessione fallita, riprovo")
+
+
+def _on_disconnect(client, userdata, *args):
+    global _last_disconnect
+    if stop.is_set():
+        return
+    reason = args[1] if len(args) >= 2 else (args[0] if args else 0)
+    if reason in (0, None):
+        return
+    now = time.monotonic()
+    if now - _last_disconnect > 30:
+        _last_disconnect = now
+        log(f"MQTT disconnesso ({reason}), riconnessione")
+
+
+def _on_message(client, userdata, msg):
+    state["last_mqtt"] = time.time()
+    payload = (msg.payload or b"").decode("utf-8", "replace").strip()
+    if msg.topic == TOPIC_COLOR:
+        hsv = parse_color(payload)
+        if hsv is None:
+            log(f"payload non valido: {payload}")
+            return
+        state["in_session"] = True
+        apply_color(*hsv, "mqtt")
+    elif msg.topic == TOPIC_START:
+        state["in_session"] = True
+        apply_default("inizio sessione")
+    elif msg.topic == TOPIC_END:
+        state["in_session"] = False
+        apply_default("ambilight spento")
+        # fuori sessione l'helper persistente non serve: -28 MB idle
+        helper_close()
+
+
 def sub_loop():
+    global _mqtt_client
     while not stop.is_set():
-        user, pw = conf_load()
-        if not pw:
-            log("MQTT_PASS mancante, riprovo")
-            stop.wait(3.0)
-            continue
-        cmd = ["mosquitto_sub", "-h", MQTT_HOST, "-u", user, "-P", pw,
-               "-t", TOPIC_COLOR, "-t", TOPIC_START, "-t", TOPIC_END, "-v"]
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True,
-                                    bufsize=1)
-        except OSError as e:
-            log(f"mosquitto_sub non avviabile: {e}")
+            client, host, port = mqttcfg.new_client(
+                "kbd", f"ambilight-kbd-{os.getpid()}")
+        except Exception as e:
+            log(f"MQTT config fallita: {e}")
             stop.wait(3.0)
             continue
-        for line in proc.stdout:
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split(" ", 1)
-            if len(parts) != 2:
-                continue
-            state["last_mqtt"] = time.time()
-            topic_r, payload = parts
-            if topic_r == TOPIC_COLOR:
-                hsv = parse_color(payload)
-                if hsv is None:
-                    log(f"payload non valido: {payload}")
-                    continue
-                state["in_session"] = True
-                apply_color(*hsv, "mqtt")
-            elif topic_r == TOPIC_START:
-                state["in_session"] = True
-                apply_default("inizio sessione")
-            elif topic_r == TOPIC_END:
-                state["in_session"] = False
-                apply_default("ambilight spento")
-                # fuori sessione l'helper persistente non serve: -28 MB idle
-                helper_close()
-        proc.wait()
+        client.on_connect = _on_connect
+        client.on_message = _on_message
+        client.on_disconnect = _on_disconnect
+        client.on_connect_fail = _on_connect_fail
+        try:
+            client.connect_async(host, port, keepalive=60)
+            client.loop_start()
+        except (OSError, ValueError) as e:
+            log(f"MQTT connessione fallita: {e}")
+            stop.wait(3.0)
+            continue
+        _mqtt_client = client
+        while not stop.wait(1.0):
+            pass
+        _mqtt_client = None
+        try:
+            client.disconnect()
+        except Exception:
+            pass
+        try:
+            client.loop_stop()
+        except Exception:
+            pass
         if not stop.is_set():
             log("connessione MQTT persa, riconnessione")
             stop.wait(3.0)

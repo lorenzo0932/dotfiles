@@ -22,14 +22,14 @@ import collections
 import json
 import os
 import secrets
-import shutil
 import signal
-import subprocess
 import sys
 import threading
 import time
 
 import numpy as np
+
+import mqtt_ambilight as mqttcfg
 
 import gi
 gi.require_version("Gio", "2.0")
@@ -116,9 +116,7 @@ CAM_BRI_SCALE = 0.25  # luminosita' del soffitto = bri della scena * 0.25
 # Stabilita' del colore: la tinta e' la media gaussiana pesata dei bin hue
 # attorno al bin con piu' energia (sigma ~40°), quindi aree piccole ma sature
 # (es. mani in movimento) non fanno cambiare colore alle luci.
-MQTT_HOST = "192.168.1.39"
-MQTT_PUB_BIN = os.environ.get("MOSQUITTO_PUB") or shutil.which("mosquitto_pub") \
-    or "mosquitto_pub"
+# MQTT: host/porta/TLS e credenziali in mqtt_ambilight.py (TLS 8883).
 STATE_DIR = os.path.expanduser("~/.local/state/ambilight")
 STATE_FILE = os.path.join(STATE_DIR, "screencast.json")
 LOG = os.path.join(STATE_DIR, "ambilight.log")
@@ -177,119 +175,173 @@ def rotate_log():
         pass
 
 
-MQTT_ENV = os.path.expanduser("~/.config/mqtt.env")
-_mqtt_creds = None
+# ---------- MQTT (paho, TLS 8883, credenziali least-privilege) ----------
+
 _mqtt_warned = False
+_mqtt_last_warn = 0.0
+_conn_fail_last = 0.0
+_disc_last = 0.0
+_client = None
+_client_lock = threading.Lock()
+_client_error = None
+_pubs = {}
+_pending = []
 
 
-def conf_load():
-    """Credenziali lette una volta sola (prima il file era riaperto a ogni
-    publish)."""
-    global _mqtt_creds
-    if _mqtt_creds is not None:
-        return _mqtt_creds
-    env = MQTT_ENV
-    if os.path.isfile(env):
-        with open(env) as f:
-            for row in f:
-                row = row.strip()
-                if "=" in row and not row.startswith("#"):
-                    k, _, v = row.partition("=")
-                    os.environ.setdefault(k.strip(), v.strip().strip('"'))
-    _mqtt_creds = (os.environ.get("MQTT_USER", "lorenzo"),
-                   os.environ.get("MQTT_PASS", ""))
-    return _mqtt_creds
+def _on_connect(client, userdata, flags, reason_code, properties=None):
+    if reason_code == 0:
+        log("MQTT connesso (TLS 8883, ambilight-pub)")
+    else:
+        log(f"MQTT connessione rifiutata: {reason_code}")
+
+
+def _on_connect_fail(client, userdata):
+    global _conn_fail_last
+    now = time.monotonic()
+    if now - _conn_fail_last > 30:
+        _conn_fail_last = now
+        log("MQTT connessione fallita, riprovo")
+
+
+def _on_disconnect(client, userdata, *args):
+    global _disc_last
+    if s.get("shutting_down"):
+        return
+    reason = args[1] if len(args) >= 2 else (args[0] if args else 0)
+    if reason in (0, None):
+        return
+    now = time.monotonic()
+    if now - _disc_last > 30:
+        _disc_last = now
+        log(f"MQTT disconnesso ({reason}), riconnessione")
+
+
+def mqtt_client():
+    """Client paho condiviso; creato al primo publish e auto-riconnect."""
+    global _client, _client_error
+    with _client_lock:
+        if _client is not None:
+            return _client
+        try:
+            client, host, port = mqttcfg.new_client(
+                "pub", f"ambilight-pub-{os.getpid()}")
+        except (mqttcfg.MissingCredentials, mqttcfg.MqttUnavailable,
+                OSError, ValueError) as e:
+            msg = str(e)
+            if msg != _client_error:
+                _client_error = msg
+                log(f"MQTT non disponibile: {msg}")
+            return None
+        client.on_connect = _on_connect
+        client.on_disconnect = _on_disconnect
+        client.on_connect_fail = _on_connect_fail
+        try:
+            client.connect_async(host, port, keepalive=60)
+            client.loop_start()
+        except (OSError, ValueError) as e:
+            log(f"MQTT connessione fallita: {e}")
+            try:
+                client.loop_stop()
+            except Exception:
+                pass
+            return None
+        _client = client
+        _client_error = None
+        return _client
 
 
 class Publisher:
-    """Un ``mosquitto_pub -l`` persistente per topic.
+    """Wrapper su un topic del client paho condiviso.
 
-    Una sola connessione TCP: niente spawn di un processo per publish (5.5 ms
-    misurati) e niente blocco del main loop GLib se il broker non risponde.
-    ``-l`` pubblica una riga di stdin per messaggio; se il processo muore
-    viene riavviato al publish successivo.
+    QoS 0 per i colori (latenza, nessuna coda se offline); QoS 1 per
+    start/end, così paho li accoda durante la riconnessione e ``mqtt_close``
+    può attenderne l'invio prima di uscire.
     """
 
-    def __init__(self, topic, host, user, pw):
+    def __init__(self, topic, client=None, qos=0):
         self.topic = topic
-        self.host = host
-        self.user = user
-        self.pw = pw
-        self._proc = None
-        self._lock = threading.Lock()
-
-    def _spawn(self):
-        return subprocess.Popen(
-            [MQTT_PUB_BIN, "-h", self.host, "-u", self.user, "-P", self.pw,
-             "-t", self.topic, "-q", "0", "-l"],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        self.client = client if client is not None else mqtt_client()
+        self.qos = qos
+        self.last_info = None
 
     def publish(self, msg):
-        with self._lock:
-            for _ in range(2):
-                if self._proc is None or self._proc.poll() is not None:
-                    self.close()  # chiude anche le pipe del processo morto
-                    try:
-                        self._proc = self._spawn()
-                    except OSError as e:
-                        log(f"mosquitto_pub non avviabile: {e}")
-                        return False
-                try:
-                    self._proc.stdin.write(str(msg) + "\n")
-                    self._proc.stdin.flush()
-                    return True
-                except (BrokenPipeError, OSError):
-                    self.close()
+        if self.client is None:
             return False
+        try:
+            info = self.client.publish(self.topic, str(msg), qos=self.qos,
+                                       retain=False)
+        except (OSError, ValueError) as e:
+            log(f"publish MQTT fallito su {self.topic}: {e}")
+            return False
+        self.last_info = info
+        return getattr(info, "rc", 1) == 0
 
     def close(self):
-        proc, self._proc = self._proc, None
-        if proc is None:
-            return
-        for stream in (proc.stdin, proc.stdout):
-            if stream is None:
-                continue
-            try:
-                stream.close()
-            except (OSError, ValueError):
-                pass
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=1)
+        self.client = None
 
 
-_pubs = {}
-
-
-def mqtt_pub(topic, msg):
-    global _mqtt_warned
-    user, pw = conf_load()
-    if not pw:
-        if not _mqtt_warned:
-            _mqtt_warned = True
-            log("MQTT_PASS mancante, salto publish")
+def mqtt_pub(topic, msg, qos=0):
+    global _mqtt_warned, _mqtt_last_warn
+    client = mqtt_client()
+    if client is None:
         return
     pub = _pubs.get(topic)
-    if pub is None:
-        pub = _pubs[topic] = Publisher(topic, MQTT_HOST, user, pw)
-    if not pub.publish(msg):
-        log(f"publish fallito su {topic}")
+    if pub is None or pub.qos != qos:
+        if pub is not None:
+            pub.close()
+        pub = _pubs[topic] = Publisher(topic, client, qos)
+    if pub.publish(msg):
+        if qos > 0 and pub.last_info is not None:
+            _pending.append(pub.last_info)
+        return
+    rc = getattr(pub.last_info, "rc", None)
+    no_conn = getattr(mqttcfg.mqtt, "MQTT_ERR_NO_CONN", 4)
+    if qos > 0 and rc == no_conn:
+        # paho ha già messo il QoS1 nella sua coda: lo invierà al connect.
+        if pub.last_info is not None:
+            _pending.append(pub.last_info)
+        log(f"MQTT non connesso: {topic} in coda (QoS1)")
+        return
+    now = time.monotonic()
+    if not _mqtt_warned or now - _mqtt_last_warn > 10:
+        _mqtt_warned = True
+        _mqtt_last_warn = now
+        log(f"publish fallito su {topic} (broker non connesso?)")
 
 
 def mqtt_close_topic(topic):
-    """Chiude il publisher di un topic usato una sola volta (start/end)."""
+    """Dimentica il wrapper di un topic usato una sola volta (start/end).
+
+    Il client paho resta condiviso: non si apre/chiude una connessione per
+    ogni topic.
+    """
     pub = _pubs.pop(topic, None)
     if pub is not None:
         pub.close()
 
 
 def mqtt_close():
+    global _client
     for pub in _pubs.values():
         pub.close()
     _pubs.clear()
+    for info in _pending:
+        try:
+            info.wait_for_publish(timeout=2.0)
+        except Exception:
+            pass
+    _pending.clear()
+    client, _client = _client, None
+    if client is None:
+        return
+    try:
+        client.disconnect()
+    except Exception:
+        pass
+    try:
+        client.loop_stop()
+    except Exception:
+        pass
 
 
 def vdict(d):
@@ -454,7 +506,7 @@ def open_pipewire():
 def loop_ready():
     Gst, _ = gst()
     log("loop avviato")
-    mqtt_pub("fedora/light/start", "1")
+    mqtt_pub("fedora/light/start", "1", qos=1)
     mqtt_close_topic("fedora/light/start")
     desc = (f"pipewiresrc fd={s['fd']} path={s['node']} "
             f"! videoconvert ! videoscale ! video/x-raw,width=240,format=RGB "
@@ -818,7 +870,7 @@ def loop_ready_kms():
             f"{target['name']} (CRTC {target['crtc_id']}); per fissarlo: "
             f"--connector {target['name']}")
     log(f"kms loop avviato su {target['name']} (CRTC {target['crtc_id']})")
-    mqtt_pub("fedora/light/start", "1")
+    mqtt_pub("fedora/light/start", "1", qos=1)
     mqtt_close_topic("fedora/light/start")
     reader = kms_capture.KMSReader(
         target["crtc_id"], fps=CAPTURE_FPS, log=log)
@@ -839,7 +891,7 @@ def shutdown(*_):
     s["shutting_down"] = True
     log("terminazione: fine sessione ambilight")
     s["running"] = False
-    mqtt_pub("fedora/light/end", "1")
+    mqtt_pub("fedora/light/end", "1", qos=1)
     reader = s.get("kms_reader")
     if reader is not None:
         try:

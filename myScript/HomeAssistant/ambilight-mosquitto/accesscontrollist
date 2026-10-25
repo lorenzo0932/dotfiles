@@ -1,0 +1,19 @@
+user addons
+topic readwrite #
+
+user homeassistant
+topic readwrite #
+
+user lorenzo
+topic readwrite #
+
+user ambilight-pub
+topic write fedora/light/led/color
+topic write fedora/light/cam/color
+topic write fedora/light/start
+topic write fedora/light/end
+
+user ambilight-kbd
+topic read fedora/light/led/color
+topic read fedora/light/start
+topic read fedora/light/end

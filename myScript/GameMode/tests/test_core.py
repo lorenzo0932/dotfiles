@@ -1,9 +1,8 @@
-"""Test software: parser argomenti e publisher MQTT persistente (fake)."""
+"""Test software: argomenti, client MQTT paho/TLS e auto-detect KMS."""
 import os
-import subprocess
+import ssl
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -15,6 +14,70 @@ sp = None
 def setUpModule():
     global sp
     sp = import_portal()
+
+
+class FakeInfo:
+    instances = []
+
+    def __init__(self, rc=0):
+        self.rc = rc
+        self.waited = False
+        FakeInfo.instances.append(self)
+
+    def wait_for_publish(self, timeout=None):
+        self.waited = True
+
+
+class FakeClient:
+    instances = []
+    fail_rc = 0
+
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self.published = []
+        self.user = None
+        self.password = None
+        self.cert_reqs = None
+        self.insecure = None
+        self.host = None
+        self.port = None
+        self.disconnected = False
+        self.loop_running = False
+        self.rc = FakeClient.fail_rc
+        FakeClient.instances.append(self)
+
+    def username_pw_set(self, user, password):
+        self.user = user
+        self.password = password
+
+    def tls_set(self, **kwargs):
+        self.cert_reqs = kwargs.get("cert_reqs")
+
+    def tls_insecure_set(self, insecure):
+        self.insecure = insecure
+
+    def reconnect_delay_set(self, *args):
+        self.reconnect = args
+
+    def connect_async(self, host, port, keepalive=60):
+        self.host = host
+        self.port = port
+        self.keepalive = keepalive
+
+    def loop_start(self):
+        self.loop_running = True
+
+    def loop_stop(self):
+        self.loop_running = False
+
+    def disconnect(self):
+        self.disconnected = True
+
+    def publish(self, topic, payload, qos=0, retain=False):
+        self.published.append({"topic": topic, "payload": payload,
+                               "qos": qos, "retain": retain})
+        return FakeInfo(self.rc)
 
 
 class ArgsTest(unittest.TestCase):
@@ -40,74 +103,139 @@ class ArgsTest(unittest.TestCase):
 class PublisherTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="amb-pub-")
-        self.rec = os.path.join(self._tmp.name, "rec.txt")
-        self.fake = os.path.join(self._tmp.name, "mosquitto_pub")
-        with open(self.fake, "w") as f:
-            f.write(f"""#!/bin/bash
-topic=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -t) topic="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-echo "PID $$ $topic" >> {self.rec}
-while IFS= read -r line; do echo "$topic $line" >> {self.rec}; done
-""")
-        os.chmod(self.fake, 0o755)
-        self._old_bin = sp.MQTT_PUB_BIN
-        sp.MQTT_PUB_BIN = self.fake
+        self.secrets = os.path.join(self._tmp.name, "ambilight-mqtt")
+        with open(self.secrets, "w") as fh:
+            fh.write("MQTT_PUB_USER=ambilight-pub\n"
+                     "MQTT_PUB_PASS=pub-secret\n"
+                     "MQTT_KBD_USER=ambilight-kbd\n"
+                     "MQTT_KBD_PASS=kbd-secret\n")
+        self._env = {k: os.environ.get(k) for k in
+                     ("MQTT_SECRETS_FILE", "CREDENTIALS_DIRECTORY",
+                      "MQTT_HOST", "MQTT_PORT", "MQTT_TLS",
+                      "MQTT_PUB_PASS")}
+        os.environ["MQTT_SECRETS_FILE"] = self.secrets
+        os.environ.pop("CREDENTIALS_DIRECTORY", None)
+        os.environ["MQTT_HOST"] = "lorenzo0932.duckdns.org"
+        os.environ["MQTT_PORT"] = "8883"
+        os.environ["MQTT_TLS"] = "1"
+        os.environ.pop("MQTT_PUB_PASS", None)
+        self._patch = mock.patch.object(sp.mqttcfg, "Client", FakeClient)
+        self._patch.start()
+        FakeClient.instances = []
+        FakeInfo.instances = []
+        FakeClient.fail_rc = 0
+        self._reset()
 
     def tearDown(self):
-        sp.MQTT_PUB_BIN = self._old_bin
+        self._reset()
+        self._patch.stop()
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self._tmp.cleanup()
 
-    def rows(self):
-        with open(self.rec) as f:
-            return f.read().splitlines()
+    def _reset(self):
+        sp._client = None
+        sp._client_error = None
+        sp._pubs.clear()
+        sp._pending.clear()
+        sp._mqtt_warned = False
+        sp._mqtt_last_warn = 0.0
+        sp._conn_fail_last = 0.0
+        sp._disc_last = 0.0
 
-    def test_single_connection_and_order(self):
-        pub = sp.Publisher("t/test", "127.0.0.1", "u", "p")
-        self.assertTrue(pub.publish("a,b,c"))
-        self.assertTrue(pub.publish("d,e,f"))
-        time.sleep(0.2)
-        rows = self.rows()
-        self.assertEqual(sum(r.startswith("PID") for r in rows), 1,
-                         "una sola connessione per topic")
-        self.assertEqual([r for r in rows if not r.startswith("PID")],
-                         ["t/test a,b,c", "t/test d,e,f"])
-        pub.close()
+    def test_single_client_tls_and_credentials(self):
+        sp.mqtt_pub("t/a", "1")
+        sp.mqtt_pub("t/b", "2")
+        self.assertEqual(len(FakeClient.instances), 1,
+                         "un solo client per tutti i topic")
+        client = FakeClient.instances[0]
+        self.assertEqual((client.user, client.password),
+                         ("ambilight-pub", "pub-secret"))
+        self.assertEqual((client.host, client.port),
+                         ("lorenzo0932.duckdns.org", 8883))
+        self.assertEqual(client.cert_reqs, ssl.CERT_REQUIRED)
+        self.assertIs(client.insecure, False,
+                      "hostname verification obbligatoria")
+        self.assertEqual([p["topic"] for p in client.published],
+                         ["t/a", "t/b"])
+        self.assertEqual([p["payload"] for p in client.published], ["1", "2"])
+        self.assertFalse(client.disconnected)
 
-    def test_respawn_after_death(self):
-        pub = sp.Publisher("t/x", "127.0.0.1", "u", "p")
-        self.assertTrue(pub.publish("1"))
-        time.sleep(0.1)
-        pub._proc.kill()
-        pub._proc.wait()
-        self.assertTrue(pub.publish("2"))
-        time.sleep(0.2)
-        self.assertEqual(sum(r.startswith("PID") for r in self.rows()), 2)
-        pub.close()
-
-    def test_missing_binary_returns_false(self):
-        sp.MQTT_PUB_BIN = "/nonexistent/mosquitto_pub"
-        pub = sp.Publisher("t/x", "127.0.0.1", "u", "p")
-        self.assertFalse(pub.publish("x"))
-        pub.close()
-
-    def test_one_shot_topic_is_closed(self):
-        old_creds = sp._mqtt_creds
-        sp._mqtt_creds = ("u", "p")
-        try:
-            sp.mqtt_pub("fedora/light/start", "1")
-            sp.mqtt_close_topic("fedora/light/start")
-        finally:
-            sp._mqtt_creds = old_creds
-        time.sleep(0.2)
+    def test_one_shot_keeps_shared_client_and_close_waits(self):
+        sp.mqtt_pub("fedora/light/start", "1", qos=1)
+        sp.mqtt_close_topic("fedora/light/start")
         self.assertNotIn("fedora/light/start", sp._pubs)
-        rows = self.rows()
-        self.assertIn("fedora/light/start 1", rows)
-        self.assertEqual(sum(r.startswith("PID") for r in rows), 1)
+        client = FakeClient.instances[0]
+        self.assertFalse(client.disconnected,
+                         "chiudere un topic non chiude il client paho")
+        sp.mqtt_pub("fedora/light/end", "1", qos=1)
+        sp.mqtt_close()
+        self.assertTrue(client.disconnected)
+        self.assertFalse(client.loop_running)
+        self.assertEqual([p["qos"] for p in client.published], [1, 1])
+        self.assertTrue(all(info.waited for info in FakeInfo.instances))
+        self.assertIsNone(sp._client)
+
+    def test_qos1_before_connect_is_queued_by_paho(self):
+        # paho accoda i QoS1 anche se publish() ritorna MQTT_ERR_NO_CONN:
+        # il wrapper deve considerarlo valido e attenderlo alla chiusura.
+        FakeClient.fail_rc = 4
+        sp.mqtt_pub("fedora/light/start", "1", qos=1)
+        client = FakeClient.instances[0]
+        self.assertEqual(len(sp._pending), 1)
+        self.assertIn("fedora/light/start", sp._pubs)
+        self.assertEqual(len(client.published), 1)
+        sp.mqtt_close()
+        self.assertEqual(len(client.published), 1,
+                         "nessun secondo publish: lo invia paho")
+        self.assertTrue(FakeInfo.instances[0].waited)
+
+    def test_publish_error_returns_false(self):
+        client = FakeClient()
+        client.rc = 4  # MQTT_ERR_NO_CONN
+        pub = sp.Publisher("t/x", client)
+        self.assertFalse(pub.publish("x"))
+        client.rc = 0
+        self.assertTrue(pub.publish("y"))
+
+    def test_missing_credentials_is_not_fatal(self):
+        os.environ["MQTT_SECRETS_FILE"] = os.path.join(self._tmp.name,
+                                                       "missing")
+        os.environ.pop("CREDENTIALS_DIRECTORY", None)
+        sp._client = None
+        sp.mqtt_pub("t/x", "1")
+        self.assertIsNone(sp._client)
+        self.assertEqual(FakeClient.instances, [])
+
+    def test_credentials_from_systemd_directory(self):
+        os.environ.pop("MQTT_SECRETS_FILE", None)
+        cred_dir = os.path.join(self._tmp.name, "cred")
+        os.makedirs(cred_dir)
+        with open(os.path.join(cred_dir, "ambilight-mqtt"), "w") as fh:
+            fh.write("MQTT_PUB_USER=ambilight-pub\n"
+                     "MQTT_PUB_PASS=pub-secret\n"
+                     "MQTT_KBD_USER=ambilight-kbd\n"
+                     "MQTT_KBD_PASS=kbd-secret\n")
+        os.environ["CREDENTIALS_DIRECTORY"] = cred_dir
+        self.assertEqual(sp.mqttcfg.load_credentials("pub"),
+                         ("ambilight-pub", "pub-secret"))
+        self.assertEqual(sp.mqttcfg.load_credentials("kbd"),
+                         ("ambilight-kbd", "kbd-secret"))
+
+    def test_secrets_do_not_enter_environment(self):
+        sp.mqtt_pub("t/a", "1")
+        self.assertNotIn("MQTT_PUB_PASS", os.environ)
+        self.assertNotIn("MQTT_PUB_USER", os.environ)
+        self.assertEqual(os.environ["MQTT_SECRETS_FILE"], self.secrets)
+
+    def test_tls_defaults(self):
+        for key in ("MQTT_HOST", "MQTT_PORT", "MQTT_TLS"):
+            os.environ.pop(key, None)
+        self.assertEqual(sp.mqttcfg.settings(),
+                         ("lorenzo0932.duckdns.org", 8883, True))
 
 
 class KmsDeviceTest(unittest.TestCase):

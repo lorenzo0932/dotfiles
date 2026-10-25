@@ -10,6 +10,8 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from support import BASE, KBD_HW
 
@@ -118,6 +120,67 @@ class dtv2:
                                                                  minute=0)))
         self.assertFalse(self.kbd.is_night(datetime.now().replace(hour=13,
                                                                   minute=0)))
+
+    def test_conf_load_uses_credential_file(self):
+        path = os.path.join(self.tmp, "ambilight-mqtt")
+        with open(path, "w") as fh:
+            fh.write("MQTT_KBD_USER=ambilight-kbd\n"
+                     "MQTT_KBD_PASS=kbd-secret\n")
+        old = os.environ.get("MQTT_SECRETS_FILE")
+        os.environ["MQTT_SECRETS_FILE"] = path
+        try:
+            self.assertEqual(self.kbd.conf_load(),
+                             ("ambilight-kbd", "kbd-secret"))
+        finally:
+            if old is None:
+                os.environ.pop("MQTT_SECRETS_FILE", None)
+            else:
+                os.environ["MQTT_SECRETS_FILE"] = old
+
+    def test_on_connect_subscribes_only_ambilight_topics(self):
+        class FakeClient:
+            def subscribe(self, topics):
+                self.topics = topics
+                return 0, 1
+
+        client = FakeClient()
+        self.kbd._on_connect(client, None, None, 0)
+        self.assertEqual(client.topics, [(self.kbd.TOPIC_COLOR, 0),
+                                         (self.kbd.TOPIC_START, 0),
+                                         (self.kbd.TOPIC_END, 0)])
+
+    def test_on_message_color_uses_same_parser(self):
+        msg = SimpleNamespace(topic=self.kbd.TOPIC_COLOR,
+                              payload=b"10,20,30")
+        old_session = self.kbd.state["in_session"]
+        with mock.patch.object(self.kbd, "apply_color") as apply:
+            self.kbd._on_message(None, None, msg)
+        try:
+            hsv = self.kbd.parse_color("10,20,30")
+            apply.assert_called_once_with(*hsv, "mqtt")
+            self.assertTrue(self.kbd.state["in_session"])
+        finally:
+            self.kbd.state["in_session"] = old_session
+
+    def test_on_message_start_end(self):
+        old_session = self.kbd.state["in_session"]
+        try:
+            with mock.patch.object(self.kbd, "apply_default") as apply, \
+                    mock.patch.object(self.kbd, "helper_close") as close:
+                self.kbd._on_message(
+                    None, None, SimpleNamespace(topic=self.kbd.TOPIC_START,
+                                                payload=b"1"))
+                apply.assert_called_once_with("inizio sessione")
+                self.assertTrue(self.kbd.state["in_session"])
+                self.kbd._on_message(
+                    None, None, SimpleNamespace(topic=self.kbd.TOPIC_END,
+                                                payload=b"1"))
+                self.assertEqual(apply.call_count, 2)
+                self.assertEqual(apply.call_args.args[0], "ambilight spento")
+                close.assert_called_once_with()
+                self.assertFalse(self.kbd.state["in_session"])
+        finally:
+            self.kbd.state["in_session"] = old_session
 
     @unittest.skipUnless(KBD_HW, "scrittura reale: AMBILLIGHT_HW_TESTS=1 e "
                                  "AMBILLIGHT_KBD_HW=1")
