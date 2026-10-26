@@ -27,3 +27,6 @@ if ! pactl set-default-sink "$sink"; then
     command -v notify-send >/dev/null 2>&1 && notify-send -u critical "Switch audio" "$msg"
     exit 1
 fi
+
+# EE 8.3.0 does not follow default-sink changes: force it onto the new device.
+"$(dirname "$(readlink -f "$0")")/EEFollowDefault.sh" "$sink"

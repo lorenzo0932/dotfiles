@@ -8,5 +8,7 @@ GMC=/home/lorenzo/.local/bin/gnome-monitor-config
 
 #killall jellyfinmediaplayer;
 #killall kodi;
-"$GMC" set -LpM DP-1 -t normal -m 2560x1080@74.991+vrr -s 1
-gsettings set org.gnome.desktop.interface text-scaling-factor 0.90
+"$GMC" set -LpM DP-1 -t normal -m 2560x1080@74.991+vrr -s 1 || exit 1
+GSETTINGS_SCHEMA_DIR=/home/lorenzo/.local/share/gnome-shell/extensions/panel-tv-cleanup@lorenzo0932/schemas \
+    gsettings set org.gnome.shell.extensions.panel-tv-cleanup tv-mode false
+gsettings set org.gnome.desktop.interface text-scaling-factor 0.95
