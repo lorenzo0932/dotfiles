@@ -5,7 +5,7 @@ After=graphical-session.target
 [Service]
 Type=simple
 LoadCredential=ambilight-mqtt:%h/.config/ambilight-mqtt-secrets
-Environment=MQTT_HOST=lorenzo0932.duckdns.org
+Environment=MQTT_HOST=mqtt.lorenzo0932.duckdns.org
 Environment=MQTT_PORT=8883
 Environment=MQTT_TLS=1
 ExecStart=/usr/bin/python3 /home/lorenzo/.local/share/myScript/GameMode/screenshot_portal.py daemon

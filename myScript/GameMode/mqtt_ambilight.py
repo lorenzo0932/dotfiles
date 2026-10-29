@@ -22,7 +22,7 @@ except ImportError:  # il servizio logga l'errore e riprova senza crash
 
 Client = mqtt.Client if mqtt is not None else None
 
-DEFAULT_HOST = "lorenzo0932.duckdns.org"
+DEFAULT_HOST = "mqtt.lorenzo0932.duckdns.org"
 DEFAULT_PORT = 8883
 CREDENTIAL_NAME = "ambilight-mqtt"
 ROLE_PREFIX = {"pub": "MQTT_PUB_", "kbd": "MQTT_KBD_"}
