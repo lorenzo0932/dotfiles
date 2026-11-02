@@ -1,6 +1,7 @@
 [Unit]
 Description=Ambilight: LED sigue colori schermo (ScreenCast daemon)
 After=graphical-session.target
+Conflicts=ambilight-kms.service
 
 [Service]
 Type=simple

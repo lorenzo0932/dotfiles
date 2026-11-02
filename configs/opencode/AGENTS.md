@@ -32,6 +32,11 @@ questo file, il comportamento corretto è segnalare la contraddizione.
   comando ordinario. Criterio di scelta, limiti dei pool e cronologia degli
   esperimenti vivono nella nota locale `~/.opencode/notes/modelli-e-budget.md`
   (non caricata nelle istruzioni).
+- Per i task ordinari prova prima DeepSeek Free. Se serve un modello premium
+  per la complessità del task, chiedi prima il consenso e indica quale modello
+  intendi usare. Se DeepSeek fallisce per quota, non passare a OpenAI senza
+  conferma: segnala il blocco e proponi una nuova sessione con handoff breve.
+  Se l'errore impedisce di rispondere, il cambio resta manuale all'utente.
 - Niente switch di modello a metà sessione: la cache prompt è legata al modello
   (sessioni lunghe = riprocessare tutto a prezzo pieno). Se serve un altro
   modello, apri una nuova sessione.

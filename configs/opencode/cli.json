@@ -10,7 +10,7 @@
     "tree": true
   },
   "session": {
-    "sidebar": "hide",
+    "sidebar": "auto",
     "scrollbar": true,
     "thinking": "show",
     "markdown": "rendered",

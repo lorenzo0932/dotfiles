@@ -1,6 +1,7 @@
 [Unit]
 Description=Ambilight KMS: LED segue colori schermo senza prompt portal
 After=graphical-session.target
+Conflicts=ambilight.service
 
 [Service]
 Type=simple
