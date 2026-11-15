@@ -132,13 +132,35 @@ Rimosso `:ro` dai bind media → eliminazione serie/film direttamente dal client
   boot 12.x il DB si è trovato corrotto (causa non determinata) e si è ripristinato
   dallo snapshot pre-update; da lì stabile, 9/9 plugin caricati.
 
-## 12. Client Desktop 2.0.0: crash navigazione (2026-10-02, solo diagnosi)
+## 12. Client Desktop 2.0.0: crash navigazione (2026-10-02, causa upstream trovata 2026-11-14)
 
 SIGSEGV deterministico in Qt WebEngine su history-navigation dopo cambio dropdown
 (stack identico ×4, anche senza GPU/sandbox e con profilo pulito). Esclusi: server,
 dati, artwork, CSS, override Flatpak, profilo. Firefox ok = bug del wrapper 2.0.0
-(pre-release Qt6). Report upstream preparato. Workaround utente: solo tasto Home,
-niente pulsanti serie. branding.xml ripristinato dopo test diagnostico.
+(pre-release Qt6).
+
+CAUSA CONFERMATA (2026-11-14): crash in `QAccessible::registerAccessibleInterface`
+(core QtGui) chiamato dal QtWebEngine bundled anche senza tecnologia assistiva attiva.
+Issue upstream aperte: jellyfin/jellyfin-desktop#1271 (segfault QAccessible) e
+#1262 (crash premendo Back da vista Music non-Album). Workaround confermato da più
+utenti: avviare con `flatpak run --no-a11y-bus` (disabilita il proxy del bus a11y).
+
+Applicato (opzionale, reversibile): override utente
+`~/.local/share/applications/org.jellyfin.JellyfinDesktop.desktop` (stesso desktop ID,
+tutte le Exec con `--no-a11y-bus`); versionato in myScript/JellyfinDesktop/.
+
+ATTENZIONE — client VOLUTAMENTE bloccato: `flatpak --user mask org.jellyfin.JellyfinDesktop`
+tiene il client al commit 101468e6 (build 2025-12-27, runtime KDE 6.10). Motivo: le build
+più recenti (2026, runtime 6.11) non caricano mpv e ripiegano sul player HTML, perdendo le
+configurazioni Anime4K. NON aggiornare e NON usare `--reinstall`: bypassa il mask e
+reintroduce il bug. Se il "Nothing to do" di `flatpak update` compare, è il mask, non un
+errore. (2026-11-14: update forzato per errore, poi rollback a 101468e6 e mask ripristinato.)
+branding.xml ripristinato dopo test diagnostico.
+Risolto anche doppio-step tasti laterali mouse (doppia gestione Qt+pagina):
+tentato remap via input-remapper (BTN_SIDE/EXTRA → Alt+Left/Right) ma ABBANDONATO:
+sotto Wayland rompe il drag col tasto destro (movimento+click perso). Servizio disabilitato,
+file versionati in myScript/InputRemapper/ come documentazione. Workaround valido:
+navigazione da tastiera (1 step) o Firefox per sfogliare + Desktop solo per play.
 
 ## 6. Rischi e note (da "Stato rilevato" invariati)
 

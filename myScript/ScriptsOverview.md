@@ -108,6 +108,11 @@ Versioned input-remapper preset (mouse side buttons → Alt+Left/Right, workarou
 Copie versionate dei file live di `~/docker/jellyfin` (**solo config, mai volumi/backup/snapshot**).
 *   [sync-from-live.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/DockerJellyfin/sync-from-live.sh): Ricopia compose, script e piano da live a qui; eseguire dopo ogni modifica.
 
+### 15. [JellyfinDesktop](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/JellyfinDesktop/)
+Launcher del client Flatpak con workaround per il crash in `QAccessible` del QtWebEngine bundled (upstream #1271/#1262).
+*   [org.jellyfin.JellyfinDesktop.desktop](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/JellyfinDesktop/org.jellyfin.JellyfinDesktop.desktop): stesso desktop ID del Flatpak, tutte le `Exec` con `--no-a11y-bus`.
+*   [install-jellyfin-desktop-launcher.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/JellyfinDesktop/install-jellyfin-desktop-launcher.sh): Installa il client se assente, copia l'override in `~/.local/share/applications` e aggiorna il database desktop.
+
 ### 15. DriveBackup
 Backup mensile dei soli file importanti sui due Google Drive via rclone (autonomo: usa solo `drive-jobs.conf`, mai `rSync.sh`/`exclude.txt`; solo copia, mai delete sul Drive).
 *   `drive-backup.sh`: pre-check (rclone, remote `gpers`/`glav`, rete), `rclone copy --update --checksum` + `rclone check` per job, lockfile, notify desktop su errori. Log in `logs/` (esclusi dal mirror dotfiles dalla regola `*.log`).

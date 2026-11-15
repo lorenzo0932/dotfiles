@@ -6,19 +6,6 @@ AGENTS.md (repo-level, caricato in aggiunta quando si lavora in quel repo):
 qui solo ciò che deve valere ovunque. Se un AGENTS.md di repo contraddice
 questo file, il comportamento corretto è segnalare la contraddizione.
 
-## Prima di modificare un file
-
-- Prima di ogni modifica/creazione (`edit`, `write`, `apply_patch`): apri il file
-  in VSCode con `code --goto <file>:<riga>` per mostrare il codice di riferimento
-  SOLO se:
-  - VSCode è aperto (`pgrep -x code` con esito positivo), E
-  - opencode NON sta girando nel terminale integrato di VSCode (`$TERM_PROGRAM`
-    è diverso da `vscode`).
-  - Con opencode nel terminale integrato di VSCode i diff degli edit sono già
-    visibili nel TUI a fianco dell'editor: il goto è ridondante e va saltato.
-- Spiega in 1–2 righe il motivo della modifica e cosa cambierà, poi procedi.
-- La conferma finale resta il prompt `edit: ask` (once / always / reject).
-
 ## Modelli — default e scelte esplicite
 
 - Default: `opencode/deepseek-v4.1-flash-free`, unico modello in
@@ -68,6 +55,77 @@ per ogni feature/fix.
   una terza sessione Sol pulita (requisiti, criteri, diff, test e accesso ai
   file) — non obbligatoria.
 
+## Codice — NIENTE LOGICA DUPLICATA SE NON NECESSARIO
+
+Standard base, valido per ogni linguaggio e ogni livello (UI, servizi, test,
+script), non solo per GTK.
+
+- Se la stessa condizione, formula, regola o sequenza di operazioni compare in
+  più punti, vive in una funzione, classe, modulo o componente condiviso e viene
+  chiamata, non ricopiata.
+- La copia è ammessa solo con un motivo concreto e dichiarato (es. due domini
+  destinati a divergere, dipendenze che non possono convivere): non è mai la
+  scelta predefinita.
+- L'astrazione richiede almeno due casi d'uso reali, non uno ipotetico. Estrarre
+  al secondo uso, non al primo.
+- Vale anche per costanti, soglie, etichette, messaggi, formule di layout,
+  validazioni e condizioni di paginazione: un solo punto di verità.
+- Se una regola di progetto duplica una regola globale, prevale il globale e la
+  copia va rimossa dal repo (salvo l'eccezione esplicita documentata).
+
+## Codice — UN MODULO, UNA RESPONSABILITÀ
+
+Vale per ogni linguaggio e ogni progetto; le soglie numeriche sono di progetto
+e vivono nel suo `AGENTS.md`.
+
+- **Un modulo, una responsabilità**: se per descrivere un modulo servono due
+  "e", è il momento di spezzarlo. Il nome deve dire cosa fa.
+- **Confine pubblico esplicito**: chi chiama usa la facciata e i tipi del
+  modulo, non i dettagli interni. La facciata può restare stabile anche quando
+  l'implementazione si divide.
+- **Dipendenze in una direzione**: i livelli esterni dipendono da quelli
+  interni, mai il contrario, e non si creano cicli di import. La direzione
+  ammessa è nel `AGENTS.md` di progetto.
+- **La dimensione è un segnale**: sopra la soglia del progetto si estrae; non è
+  un metro estetico e non si insegue un numero. Un'eccezione è ammessa solo se
+  il modulo è coeso e il motivo è documentato.
+- **Test accanto al modulo**: test unitari nel file di test corrispondente,
+  test di superficie (UI, integrazione) separati e per scenario.
+- **Niente estrazioni ipotetiche**: si estrae al secondo uso reale, con una
+  prova (test o misura) che il confine funziona. La struttura segue i confini,
+  non una moda.
+
+## Progetti complessi — baseline
+
+Default per qualunque repo di codice non banale. Il repo può sovrascriverli nel
+suo `AGENTS.md`; se non lo fa, valgono questi. I comandi concreti (build, test,
+misure) vivono nella documentazione del repo, non qui.
+
+- **Soglie dei moduli**: 300–800 righe è il punto tipico; oltre ~1.000 si
+  estrae; oltre ~1.500 è debito dichiarato. Un'eccezione è ammessa solo se il
+  modulo è coeso e il motivo è documentato.
+- **Audit periodico**: rapido prima di ogni merge, medio ogni ~50 commit o 2
+  merge, profondo a ogni milestone o ~200 commit, release ogni ~3 mesi. Prima
+  di una feature su un hotspot si pulisce, poi si aggiunge.
+- **Test**: unit test accanto al modulo, test di superficie a scenari
+  indipendenti, nessuna suite che dipenda dalla rete per default.
+- **Misure**: ogni ottimizzazione ha un numero prima/dopo e un comando
+  riproducibile.
+
+## Consegna — istruzioni di test SEMPRE
+
+Ogni consegna (task completato, commit, feature, fix) termina con istruzioni
+di test concrete, anche quando l'utente non le chiede. Regola rigida.
+
+- Distinguere sempre **verifica automatica già eseguita** (comandi, test, esito)
+  da **verifica manuale richiesta**, che va scritta per passi: cosa aprire, dove
+  guardare, quali azioni fare, risultato atteso.
+- Comandi esatti e copiabili; se serve un riavvio, un flag o un ambiente
+  (display reale vs headless), dirlo esplicitamente.
+- Coprire il percorso principale e almeno un caso limite o di regressione
+  pertinente alla modifica, più eventuali prove non possibili in headless.
+- Niente "dovrebbe funzionare": indica cosa osservare per dire sì/no.
+
 ## Sessioni — economia di contesto
 
 - File grandi (>400 righe, es. smoke.sh, WebServer.cpp): mai riletture integrali
@@ -87,16 +145,16 @@ per ogni feature/fix.
   Nessun agente coordinatore o gruppo fisso di specialisti.
 - Default: nessuna delega. Flash esplora quanto serve per implementare; Sol legge
   quanto serve per decidere o verificare.
-- `explore` e `scout` sono subagent di sola lettura IMPOSTA: `edit` e `shell`
-  sono negati (`scout` non può nemmeno lanciare sottoagenti). Usarli solo su
-  richiesta esplicita per ricerche circoscritte, con domanda, confini e output
-  sintetico con riferimenti verificabili. Nessun routing automatico.
+- `explore` e `scout` sono subagent di sola lettura imposta: `edit` e `shell`
+  negati. Usarli solo su richiesta esplicita per ricerche circoscritte, con
+  domanda, confini e output sintetico con riferimenti verificabili. Nessun
+  routing automatico.
 - I sottoagenti sono isolamento del contesto o parallelismo, non un risparmio di
   token garantito: evitarli per poche letture o quando il principale dovrebbe
   rifare tutta la ricerca.
-- I permessi dichiarati in prosa non valgono come garanzia: prima di affermare
-  che un agente è vincolato in sola lettura, verifica i permessi effettivi in
-  config (`opencode debug agents`). Descrivere ≠ imporre.
+- I permessi dichiarati in prosa non valgono come garanzia: descrivere ≠
+  imporre. Dettagli e comando di verifica:
+  `~/.opencode/notes/agenti-e-permessi.md`.
 
 ## Piani — effimeri, per feature non banali
 
@@ -108,18 +166,16 @@ per ogni feature/fix.
   file piano viene eliminato insieme alla branch. Il diff e le commit raccontano
   quanto fatto.
 
-## RAM e tmpfs — REGOLA RIGIDA (violata 2 volte, mai più)
+## RAM e tmpfs — REGOLA RIGIDA
 
-- **`/tmp` è tmpfs = RAM** (16G): MAI file grossi lì dentro senza controllare
-  prima `free -h`. Worktree git, build, fixture: roba piccola ok, roba da GB
-  assolutamente no (o monitora lo stato con `free -h`/`df -h /tmp` prima e
-  durante).
-- **`cmake --build -j$(nproc)` su macchina a 32 core = OOM sicuro** con link
-  LTO (+ Jellyfin/Steam/Telegram/opencode aperti). Usare `-j8` o `-j16` max,
-  mai `-j$(nproc)` senza controllo memoria. Se la macchina è sotto pressione:
-  `-j4`.
-- Prima di build pesanti: `free -h`. Dopo un OOM: verificare processi orfani
-  (`ps aux --sort=-%mem`) e spazio `/tmp`.
+- **`/tmp` è tmpfs = RAM**: niente file grossi lì dentro (worktree, build,
+  fixture da GB) senza aver controllato `free -h` e `df -h /tmp` prima e
+  durante. La roba grande sta nel progetto o in `~/.cache`.
+- **Build parallele**: limita i job alla memoria disponibile, mai `-j$(nproc)`
+  a occhi chiusi. Dopo un OOM verifica processi orfani (`ps aux --sort=-%mem`)
+  e spazio in `/tmp`.
+- Numeri della macchina, soglie di job e cronologia degli incidenti:
+  `~/.opencode/notes/memoria-e-build.md`.
 
 ## Git — operazioni remote MAI automatiche (regola rigida, tutti i repo)
 
