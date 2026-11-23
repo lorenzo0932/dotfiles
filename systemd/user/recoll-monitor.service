@@ -1,0 +1,17 @@
+[Unit]
+Description=Recoll real-time indexer (home e Data&Games)
+Documentation=man:recollindex(1)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/recollindex -m -D -x
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=graphical-session.target

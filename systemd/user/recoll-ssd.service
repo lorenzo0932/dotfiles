@@ -1,0 +1,9 @@
+[Unit]
+Description=Recoll: aggiornamento periodico degli SSD esterni
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/recoll-ssd-index.sh
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

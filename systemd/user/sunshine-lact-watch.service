@@ -1,0 +1,11 @@
+[Unit]
+Description=Cambia profilo LACT quando Sunshine sta streammando
+After=default.target
+
+[Service]
+ExecStart=%h/.local/bin/sunshine-lact-watch.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
