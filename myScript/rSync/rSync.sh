@@ -9,7 +9,7 @@ MPV_CONFIG="$HOME/.config/mpv"
 OPENCODE_CONFIG="$HOME/.config/opencode"
 
 # Define your destination directory (your dotfiles repo folder)
-DEST="/home/lorenzo/Documenti/GitHub/dotfiles"
+DEST="/home/lorenzo/Progetti/GitHub/dotfiles"
 
 # --- API Configuration ---
 # Choose your preferred LLM API by uncommenting one of the sections below.

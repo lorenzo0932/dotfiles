@@ -9,7 +9,7 @@ MPV_CONFIG="$HOME/.config/mpv"
 OPENCODE_CONFIG="$HOME/.config/opencode"
 
 # Define your destination directory (your dotfiles repo folder)
-DEST="/home/lorenzo/Documenti/GitHub/dotfiles"
+DEST="/home/lorenzo/Progetti/GitHub/dotfiles"
 
 # --- Sync Files with rsync ---
 echo "Sincronizzazione dei file dotfiles (senza commit)..."

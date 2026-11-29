@@ -26,7 +26,7 @@ Before running, edit `rSync.sh` to set up:
     MYSCRIPTS="/home/lorenzo/.local/share/myScript"
     NAUTILUS_SCRIPTS="/home/lorenzo/.local/share/nautilus"
     SYSTEMD_SERVICES="/home/lorenzo/.config/systemd"
-    DEST="/home/lorenzo/Documenti/GitHub/dotfiles" # Your dotfiles repository folder
+    DEST="/home/lorenzo/Progetti/GitHub/dotfiles" # Your dotfiles repository folder
     ```
 
 2.  **LLM API**:

@@ -4,25 +4,25 @@ This directory contains a diverse and comprehensive set of personal scripts and 
 
 ## Subdirectories and Core Components
 
-### 1. [BackupJellyfin](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/BackupJellyfin/)
+### 1. [BackupJellyfin](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/BackupJellyfin/)
 Manages Jellyfin media server configurations backups.
-*   [backupJellyfin.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/BackupJellyfin/backupJellyfin.sh): Automates the copying and compression of Jellyfin settings.
+*   [backupJellyfin.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/BackupJellyfin/backupJellyfin.sh): Automates the copying and compression of Jellyfin settings.
 
-### 2. [Lockscreen](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Lockscreen/)
+### 2. [Lockscreen](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Lockscreen/)
 Automates the system lock screen operations.
-*   [AvviaLockscreen.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Lockscreen/AvviaLockscreen.sh): Script that launches lock screen behavior.
+*   [AvviaLockscreen.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Lockscreen/AvviaLockscreen.sh): Script that launches lock screen behavior.
 
-### 3. [ExportKeyboardShortcut](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/ExportKeyboardShortcut/)
+### 3. [ExportKeyboardShortcut](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/ExportKeyboardShortcut/)
 Utilities to dump and reload custom desktop keybindings.
-*   [Export|Load_Keybindings.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/ExportKeyboardShortcut/Export%7CLoad_Keybindings.sh): Uses `dconf` and `gsettings` to export or import custom GNOME keys, WM bindings, and media hotkeys.
-*   See [Keybindings_README.md](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/ExportKeyboardShortcut/Keybindings_README.md) for usage instructions.
+*   [Export|Load_Keybindings.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/ExportKeyboardShortcut/Export%7CLoad_Keybindings.sh): Uses `dconf` and `gsettings` to export or import custom GNOME keys, WM bindings, and media hotkeys.
+*   See [Keybindings_README.md](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/ExportKeyboardShortcut/Keybindings_README.md) for usage instructions.
 
-### 4. [GameMode](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/GameMode/)
+### 4. [GameMode](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/GameMode/)
 Custom game-related scripts.
-*   [openSteamAtConnection.py](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/GameMode/openSteamAtConnection.py): Python utility to trigger Steam startup upon detecting a connection.
-*   [screenshot_portal.py](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/GameMode/screenshot_portal.py): Ambilight daemon, due backend di cattura: **kms** (default consigliato, `--backend kms`, `ffmpeg-kmsgrab` + VAAPI, nessun prompt) e **portal** (XDG ScreenCast + GStreamer). Trigger: estensione GNOME **fullscreen-command** (quando una finestra va fullscreen esegue `systemctl --user start ambilight.service` — o `ambilight-immersive.service`); si avvia anche manualmente. Pubblica il colore dominante su MQTT (`fedora/light/led/color`) con un **client paho-mqtt persistente su TLS 8883** verso `lorenzo0932.duckdns.org` (split-horizon AdGuard → 192.168.1.39), credenziali least-privilege `ambilight-pub` lette da systemd `LoadCredential`; HA applica hue/sat/bri alla strip LED. Con `daemon --immersive` pubblica lo stesso colore attenuato (sat ×0.7, bri ×0.25) anche su `fedora/light/cam/color`: la luce camera (soffitto) fa da luce ambiente insieme alla strip. La card DRM del backend KMS è auto-rilevata dal driver (`KMS_DRIVER`, default `amdgpu`) e forzabile con `KMS_DEVICE`: il numero `cardN` può cambiare dopo un reboot.
-*   [drevo_keyboard_sync.py](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/GameMode/drevo_keyboard_sync.py): Ambilight tastiera — la Drevo Tyrfing V2 segue i colori dello schermo come la strip. Daemon (unit `ambilight-keyboard.service`, venv `~/.local/venvs/dtv2`): si sottoscrive via **paho-mqtt su TLS 8883** (utente read-only `ambilight-kbd`, credenziali `LoadCredential`) a `fedora/light/led/color` e applica il colore statico via `dtv2` (1 pacchetto HID da 32 byte, bri 1:1 della strip, con floor `KBD_BRI_MIN=83` durante la sessione). Le scritture passano da **un helper persistente** (`kbd_apply_one.py --stdin`, aperto al primo colore della sessione e chiuso dopo 2 min di inattività o alla fine sessione, timeout + kill se il device si incastra): niente spawn di un interprete per ogni cambio colore. Su `fedora/light/end` (e `fedora/light/start`) torna al **default della strip** (HS 29.081/88.976, arancione) ma resta **sempre accesa**: solo la luminosità cambia con la soglia giorno/notte comune a tutte le luci — giorno 100%, notte 83%, con la notte che inizia 30 minuti **prima** del tramonto (calcolo alba/tramonto NOAA in locale, coordinate = quelle di HA; stesso offset della condizione sun dell'automazione HA "Ambilight fine sessione"). Richiede la udev rule `myScript/udev/99-drevo-tyrfing.rules` (installata da `installationScripts/installDeps.sh`).
-*   [udev/](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/udev/): regole udev per dispositivi con permessi HID personalizzati. Contiene `99-drevo-tyrfing.rules` (tastiera Drevo Tyrfing V2, VID 0416 PID a0f8 → MODE 0666 su hidraw); installata su `/etc/udev/rules.d/` dall'installer `installDeps.sh`.
+*   [openSteamAtConnection.py](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/GameMode/openSteamAtConnection.py): Python utility to trigger Steam startup upon detecting a connection.
+*   [screenshot_portal.py](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/GameMode/screenshot_portal.py): Ambilight daemon, due backend di cattura: **kms** (default consigliato, `--backend kms`, `ffmpeg-kmsgrab` + VAAPI, nessun prompt) e **portal** (XDG ScreenCast + GStreamer). Trigger: estensione GNOME **fullscreen-command** (quando una finestra va fullscreen esegue `systemctl --user start ambilight.service` — o `ambilight-immersive.service`); si avvia anche manualmente. Pubblica il colore dominante su MQTT (`fedora/light/led/color`) con un **client paho-mqtt persistente su TLS 8883** verso `lorenzo0932.duckdns.org` (split-horizon AdGuard → 192.168.1.39), credenziali least-privilege `ambilight-pub` lette da systemd `LoadCredential`; HA applica hue/sat/bri alla strip LED. Con `daemon --immersive` pubblica lo stesso colore attenuato (sat ×0.7, bri ×0.25) anche su `fedora/light/cam/color`: la luce camera (soffitto) fa da luce ambiente insieme alla strip. La card DRM del backend KMS è auto-rilevata dal driver (`KMS_DRIVER`, default `amdgpu`) e forzabile con `KMS_DEVICE`: il numero `cardN` può cambiare dopo un reboot.
+*   [drevo_keyboard_sync.py](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/GameMode/drevo_keyboard_sync.py): Ambilight tastiera — la Drevo Tyrfing V2 segue i colori dello schermo come la strip. Daemon (unit `ambilight-keyboard.service`, venv `~/.local/venvs/dtv2`): si sottoscrive via **paho-mqtt su TLS 8883** (utente read-only `ambilight-kbd`, credenziali `LoadCredential`) a `fedora/light/led/color` e applica il colore statico via `dtv2` (1 pacchetto HID da 32 byte, bri 1:1 della strip, con floor `KBD_BRI_MIN=83` durante la sessione). Le scritture passano da **un helper persistente** (`kbd_apply_one.py --stdin`, aperto al primo colore della sessione e chiuso dopo 2 min di inattività o alla fine sessione, timeout + kill se il device si incastra): niente spawn di un interprete per ogni cambio colore. Su `fedora/light/end` (e `fedora/light/start`) torna al **default della strip** (HS 29.081/88.976, arancione) ma resta **sempre accesa**: solo la luminosità cambia con la soglia giorno/notte comune a tutte le luci — giorno 100%, notte 83%, con la notte che inizia 30 minuti **prima** del tramonto (calcolo alba/tramonto NOAA in locale, coordinate = quelle di HA; stesso offset della condizione sun dell'automazione HA "Ambilight fine sessione"). Richiede la udev rule `myScript/udev/99-drevo-tyrfing.rules` (installata da `installationScripts/installDeps.sh`).
+*   [udev/](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/udev/): regole udev per dispositivi con permessi HID personalizzati. Contiene `99-drevo-tyrfing.rules` (tastiera Drevo Tyrfing V2, VID 0416 PID a0f8 → MODE 0666 su hidraw); installata su `/etc/udev/rules.d/` dall'installer `installDeps.sh`.
 
 #### Ambilight: design rationale (v8.1)
 Obiettivo: transizioni "cinematiche" — pochi cambi di colore, ognuno un fade lungo e fluido. Le luci hanno il fade hardware (strip LED: dp localtuya 26=150, ~700°/s misurato, 180° in 200-300ms; luce camera: fade nativo più veloce, conferma DP ~17ms e fluido fino a 200ms), quindi il daemon **non** deve mandare step intermedi.
@@ -52,66 +52,66 @@ Performance (v8.2, misure 2026-10-20): l'analisi è **event-driven sul seq del f
 - **Persistenza**: l'add-on rigenera `mosquitto.conf` a ogni avvio. Il watcher `/share/mosquitto/ambilight-watch.sh` (avviato da `/share/mosquitto/ambilight-watch-start.sh` via `init_commands` dell'add-on SSH, in tmux) reinserisce il blocco plugin e riavvia il servizio Mosquitto. File e script sono versionati in `myScript/HomeAssistant/ambilight-mosquitto/`.
 - **Rollback**: le unit possono tornare a 1883/`mqtt.env`; i backup di `AdGuardHome.yaml` e delle opzioni Mosquitto restano sul server. `lorenzo` usa l'hash della password HA: se la password HA cambia va aggiornato il login MQTT legacy; i client ambilight non ne dipendono più.
 
-### 5. [HomeAssistant](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/HomeAssistant/)
+### 5. [HomeAssistant](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/HomeAssistant/)
 Integrations and statistics tracking for Home Assistant (HA).
-*   [invia_watt.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/HomeAssistant/invia_watt.sh): Transmits GPU/system power draw statistics to a Home Assistant API endpoint.
-*   [ambilight-mosquitto/](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/HomeAssistant/ambilight-mosquitto/): ACL, include e watcher per il broker Mosquitto dell'add-on HA (TLS 8883, utenti least-privilege, riapplicazione del patch plugin dopo ogni avvio).
-*   [ryzen_monitor/](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/HomeAssistant/ryzen_monitor/): C utility designed to monitor AMD Ryzen CPU sensors.
+*   [invia_watt.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/HomeAssistant/invia_watt.sh): Transmits GPU/system power draw statistics to a Home Assistant API endpoint.
+*   [ambilight-mosquitto/](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/HomeAssistant/ambilight-mosquitto/): ACL, include e watcher per il broker Mosquitto dell'add-on HA (TLS 8883, utenti least-privilege, riapplicazione del patch plugin dopo ogni avvio).
+*   [ryzen_monitor/](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/HomeAssistant/ryzen_monitor/): C utility designed to monitor AMD Ryzen CPU sensors.
 
-### 6. [Audio](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Audio/)
+### 6. [Audio](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Audio/)
 Fast sink switching via PulseAudio (`pactl`).
-*   [BackBeatPro2.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Audio/BackBeatPro2.sh): Switches audio output to BackBeat Pro 2 Bluetooth headphones.
-*   [Casse.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Audio/Casse.sh): Switches audio to default speakers.
-*   [Cuffie.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Audio/Cuffie.sh): Switches audio to wired headphones.
-*   [EEFollowDefault.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Audio/EEFollowDefault.sh): Called by the three switch scripts. EasyEffects 8.3.0 no longer follows default-sink changes (metadata listener bug), so if EE's output differs from the new default it performs a graceful EE restart, which also reloads the per-device autoload preset.
+*   [BackBeatPro2.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Audio/BackBeatPro2.sh): Switches audio output to BackBeat Pro 2 Bluetooth headphones.
+*   [Casse.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Audio/Casse.sh): Switches audio to default speakers.
+*   [Cuffie.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Audio/Cuffie.sh): Switches audio to wired headphones.
+*   [EEFollowDefault.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Audio/EEFollowDefault.sh): Called by the three switch scripts. EasyEffects 8.3.0 no longer follows default-sink changes (metadata listener bug), so if EE's output differs from the new default it performs a graceful EE restart, which also reloads the per-device autoload preset.
 
-### 7. [Display](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Display/)
+### 7. [Display](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Display/)
 Handles display profile shifts between standard PC Monitor and TV.
-*   [ReturnToDesktop.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Display/ReturnToDesktop.sh) / [ReturnToDesktop60Hz.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Display/ReturnToDesktop60Hz.sh): Restores the monitor layout.
-*   [ReturnToTV.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Display/ReturnToTV.sh) / [ReturnToTV_Delayed.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Display/ReturnToTV_Delayed.sh): Connects/scales output for TV.
-*   [PreCambioRisolzione.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Display/PreCambioRisolzione.sh) / [PostCambioRisoluzione.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Display/PostCambioRisoluzione.sh): System-wide display transition hooks (pre/post resolution change).
-*   See [DisplaySwitching_README.md](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/Display/DisplaySwitching_README.md) for more details.
+*   [ReturnToDesktop.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Display/ReturnToDesktop.sh) / [ReturnToDesktop60Hz.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Display/ReturnToDesktop60Hz.sh): Restores the monitor layout.
+*   [ReturnToTV.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Display/ReturnToTV.sh) / [ReturnToTV_Delayed.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Display/ReturnToTV_Delayed.sh): Connects/scales output for TV.
+*   [PreCambioRisolzione.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Display/PreCambioRisolzione.sh) / [PostCambioRisoluzione.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Display/PostCambioRisoluzione.sh): System-wide display transition hooks (pre/post resolution change).
+*   See [DisplaySwitching_README.md](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/Display/DisplaySwitching_README.md) for more details.
 
-### 8. [mpv](file:///home/lorenzo/Documenti/GitHub/dotfiles/configs/mpv/)
+### 8. [mpv](file:///home/lorenzo/Progetti/GitHub/dotfiles/configs/mpv/)
 Advanced configuration for the MPV media player. This directory is synced from the real config in use (`~/.config/mpv`) by `rSync.sh` (excluding the transient `watch_later/`).
 *   Custom keybindings (`input.conf`), performance tweaks (`mpv.conf`), shaders (Anime4K, FSRCNNX), and lua scripts (such as `uosc` overlay and `thumbfast`).
-*   See [MPV_Configuration_README.md](file:///home/lorenzo/Documenti/GitHub/dotfiles/configs/mpv/MPV_Configuration_README.md) for detailed descriptions.
+*   See [MPV_Configuration_README.md](file:///home/lorenzo/Progetti/GitHub/dotfiles/configs/mpv/MPV_Configuration_README.md) for detailed descriptions.
 
-### 9. [rSync](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/rSync/)
+### 9. [rSync](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/rSync/)
 A suite of backup synchronization scripts integrated with LLMs to automatically generate Git commit messages based on file diffs.
 *   Supports local AI model servers (LM Studio) and cloud LLMs (Gemini).
-*   See [Rsync_Operations_README.md](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/rSync/Rsync_Operations_README.md) for usage and configuration.
+*   See [Rsync_Operations_README.md](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/rSync/Rsync_Operations_README.md) for usage and configuration.
 
-### 10. [VideoTools](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/VideoTools/)
+### 10. [VideoTools](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/VideoTools/)
 Automates searching for video files and converting them via FFmpeg.
-*   [VideoTools.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/VideoTools/VideoTools.sh) and [Converti e verifica.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/VideoTools/Converti%20e%20verifica.sh).
-*   [crea_test_video.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/VideoTools/crea_test_video.sh) / [Create_corrupted_video.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/VideoTools/Create_corrupted_video.sh): Generates test/corrupted dummy video streams for utility validation.
-*   See [VideoProcessing_README.md](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/VideoTools/VideoProcessing_README.md) for implementation details.
+*   [VideoTools.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/VideoTools/VideoTools.sh) and [Converti e verifica.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/VideoTools/Converti%20e%20verifica.sh).
+*   [crea_test_video.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/VideoTools/crea_test_video.sh) / [Create_corrupted_video.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/VideoTools/Create_corrupted_video.sh): Generates test/corrupted dummy video streams for utility validation.
+*   See [VideoProcessing_README.md](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/VideoTools/VideoProcessing_README.md) for implementation details.
 
-### 11. [AI](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/AI/)
+### 11. [AI](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/AI/)
 Controls and starts local machine learning / generative AI services.
-*   [OllamaServer.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/AI/OllamaServer.sh): Restarts the Ollama (and watchtower) Docker containers.
-*   [StableDiffusionWebUI.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/AI/StableDiffusionWebUI.sh): Starts the local Stable Diffusion web UI.
-*   [SwarmUI.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/AI/SwarmUI.sh): Starts the SwarmUI image generation frontend.
+*   [OllamaServer.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/AI/OllamaServer.sh): Restarts the Ollama (and watchtower) Docker containers.
+*   [StableDiffusionWebUI.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/AI/StableDiffusionWebUI.sh): Starts the local Stable Diffusion web UI.
+*   [SwarmUI.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/AI/SwarmUI.sh): Starts the SwarmUI image generation frontend.
 
-### 12. [ExportGnomeExtensions](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/ExportGnomeExtensions/)
+### 12. [ExportGnomeExtensions](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/ExportGnomeExtensions/)
 Backs up the enabled GNOME Shell extensions as a lightweight list (no extension files are copied).
-*   [ExportGnomeExtensions.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/ExportGnomeExtensions/ExportGnomeExtensions.sh): Non-interactive; writes the enabled UUID list (`enabled-extensions.list`) and the per-extension dconf settings (`extensions-settings.conf`). Run automatically by `rsync_sync.service` (`ExecStartPre`) before every sync.
-*   [RestoreGnomeExtensions.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/ExportGnomeExtensions/RestoreGnomeExtensions.sh): Manual; downloads each extension from extensions.gnome.org, installs it in `~/.local/share/gnome-shell/extensions/`, enables it, and restores the dconf settings. Skips extensions missing/incompatible on EGO (reports them at the end).
+*   [ExportGnomeExtensions.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/ExportGnomeExtensions/ExportGnomeExtensions.sh): Non-interactive; writes the enabled UUID list (`enabled-extensions.list`) and the per-extension dconf settings (`extensions-settings.conf`). Run automatically by `rsync_sync.service` (`ExecStartPre`) before every sync.
+*   [RestoreGnomeExtensions.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/ExportGnomeExtensions/RestoreGnomeExtensions.sh): Manual; downloads each extension from extensions.gnome.org, installs it in `~/.local/share/gnome-shell/extensions/`, enables it, and restores the dconf settings. Skips extensions missing/incompatible on EGO (reports them at the end).
 
-### 13. [InputRemapper](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/InputRemapper/)
+### 13. [InputRemapper](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/InputRemapper/)
 Versioned input-remapper preset (mouse side buttons → Alt+Left/Right, workaround per il doppio-step di navigazione di Jellyfin Desktop 2.0.0).
-*   [install-input-remapper.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/InputRemapper/install-input-remapper.sh): Installa il pacchetto, abilita il demone di sistema, copia preset + `config.json` (con autoload) e avvia l'iniezione sul Logitech G305.
-*   [presets/Logitech G305/jellyfin-back-fix.json](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/InputRemapper/presets/Logitech%20G305/jellyfin-back-fix.json): BTN_SIDE→Alt+Left, BTN_EXTRA→Alt+Right (macro tastiera).
+*   [install-input-remapper.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/InputRemapper/install-input-remapper.sh): Installa il pacchetto, abilita il demone di sistema, copia preset + `config.json` (con autoload) e avvia l'iniezione sul Logitech G305.
+*   [presets/Logitech G305/jellyfin-back-fix.json](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/InputRemapper/presets/Logitech%20G305/jellyfin-back-fix.json): BTN_SIDE→Alt+Left, BTN_EXTRA→Alt+Right (macro tastiera).
 
-### 14. [DockerJellyfin](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/DockerJellyfin/)
+### 14. [DockerJellyfin](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/DockerJellyfin/)
 Copie versionate dei file live di `~/docker/jellyfin` (**solo config, mai volumi/backup/snapshot**).
-*   [sync-from-live.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/DockerJellyfin/sync-from-live.sh): Ricopia compose, script e piano da live a qui; eseguire dopo ogni modifica.
+*   [sync-from-live.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/DockerJellyfin/sync-from-live.sh): Ricopia compose, script e piano da live a qui; eseguire dopo ogni modifica.
 
-### 15. [JellyfinDesktop](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/JellyfinDesktop/)
+### 15. [JellyfinDesktop](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/JellyfinDesktop/)
 Launcher del client Flatpak con workaround per il crash in `QAccessible` del QtWebEngine bundled (upstream #1271/#1262).
-*   [org.jellyfin.JellyfinDesktop.desktop](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/JellyfinDesktop/org.jellyfin.JellyfinDesktop.desktop): stesso desktop ID del Flatpak, tutte le `Exec` con `--no-a11y-bus`.
-*   [install-jellyfin-desktop-launcher.sh](file:///home/lorenzo/Documenti/GitHub/dotfiles/myScript/JellyfinDesktop/install-jellyfin-desktop-launcher.sh): Installa il client se assente, copia l'override in `~/.local/share/applications` e aggiorna il database desktop.
+*   [org.jellyfin.JellyfinDesktop.desktop](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/JellyfinDesktop/org.jellyfin.JellyfinDesktop.desktop): stesso desktop ID del Flatpak, tutte le `Exec` con `--no-a11y-bus`.
+*   [install-jellyfin-desktop-launcher.sh](file:///home/lorenzo/Progetti/GitHub/dotfiles/myScript/JellyfinDesktop/install-jellyfin-desktop-launcher.sh): Installa il client se assente, copia l'override in `~/.local/share/applications` e aggiorna il database desktop.
 
 ### 15. DriveBackup
 Backup mensile dei soli file importanti sui due Google Drive via rclone (autonomo: usa solo `drive-jobs.conf`, mai `rSync.sh`/`exclude.txt`; solo copia, mai delete sul Drive).

@@ -8,7 +8,7 @@ To use these scripts, follow the steps below:
 
 1.  **Navigate to the `installationScripts` directory:**
     ```bash
-    cd /home/lorenzo/Documenti/GitHub/dotfiles/installationScripts
+    cd /home/lorenzo/Progetti/GitHub/dotfiles/installationScripts
     ```
 
 2.  **Make the scripts executable:**
@@ -28,7 +28,7 @@ To use these scripts, follow the steps below:
 
     To install all main scripts, you can run `installAll.sh` from the main dotfiles directory:
     ```bash
-    cd /home/lorenzo/Documenti/GitHub/dotfiles
+    cd /home/lorenzo/Progetti/GitHub/dotfiles
     bash installAll.sh
     ```
 
